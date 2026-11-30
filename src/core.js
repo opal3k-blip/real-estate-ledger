@@ -527,7 +527,7 @@ async function submitInKindPayment(id){
   if(u.requestId===null || u.requestMinor!==minor){ u.requestId = ikNewRequestId(); u.requestMinor = minor; }   // the SAME id is reused while the same amount is retried
   u.busy = true; u.msg = null; render();
   try{
-    const resp = await firebase.functions().httpsCallable('postInKindContribution')({ commitmentId:id, approvalRef:st.approvalId, requestId:u.requestId, amount:minor/100 });
+    const resp = await firebase.functions().httpsCallable('postInKindContributionV2')({ commitmentId:id, approvalRef:st.approvalId, requestId:u.requestId, amount:minor/100 });
     const d = (resp && resp.data) || {};
     u.msg = d.replay ? T('هذا الطلب سُجّل سابقًا — أُعيد القيد نفسه ولم يُنشأ قيد إضافي.','This request was already recorded — the original entry was returned, no extra entry was created.')
                      : T('سُجّلت الدفعة.','Payment recorded.');
