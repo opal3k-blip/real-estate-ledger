@@ -1150,10 +1150,14 @@ const contributionApprovals = require('./contribution-approvals')({
 });
 Object.assign(exports, contributionApprovals.callables);
 
-exports.postInKindContribution = onCall(async (request) => {
+async function postApprovedInKindContribution(request) {
   const email = requireContributionEmail(request);
   if (request.data?.approvalRef == null) {
     throw new HttpsError('failed-precondition', 'MANUAL_REVIEW: a documented contribution approval is required.');
   }
   return contributionApprovals.postInKindTranche(request, email);
-});
+}
+
+// Stage the new endpoint first. At cutover the old name enforces the same approval gate.
+exports.postInKindContributionV2 = onCall(postApprovedInKindContribution);
+exports.postInKindContribution = onCall(postApprovedInKindContribution);

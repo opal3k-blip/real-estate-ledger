@@ -5,7 +5,7 @@
   "type": "commonjs",
   "main": "index.js",
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "scripts": {
     "build:domain": "node scripts/build-domain.cjs",
