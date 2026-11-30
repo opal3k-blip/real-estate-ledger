@@ -163,18 +163,26 @@ await t('R11 DOM layer: typing in the reason field reaches the form state throug
 
 await t('R12 a LATE reply of the previous session does not touch the new session\'s form, reason, prepared card or notices (review in flight → session changes → second user types a return reason → old reply returns)', async () => {
   for (const drop of [false, true]) {
-    const r = await withSubmitted(IC); r.html(); r.server.delay = 60; r.server.dropReplyOnce = drop;
+    const r = await withSubmitted(IC); r.html(); r.server.dropReplyOnce = drop;
+    let markSent, releaseReply;
+    const sent = new Promise(resolve => { markSent = resolve; });
+    const holdReply = new Promise(resolve => { releaseReply = resolve; });
+    const handle = r.server.handle.bind(r.server);
+    r.server.handle = async (...args) => {
+      markSent(true);
+      try { return await handle(...args); }
+      finally { await holdReply; }
+    };
     await r.wiring.handleAction('fve-rv-open', { act: 'review' }); await r.wiring.handleAction('fve-rv-prepare');
-    const old = r.wiring.handleAction('fve-confirm-act'); await tick();                                         // the request is out; its reply is late
+    const old = r.wiring.handleAction('fve-confirm-act'); assert.equal(await Promise.race([sent, old.then(() => false)]), true, 'the request reached the fake server');
     r.wiring.teardown(); r.box.s = { ...IC2 }; r.reader.reset(); r.reader.open(FUND); await r.listen(); r.html();   // the session changed
     assert.equal((await r.wiring.handleAction('fve-rv-open', { act: 'returnDraft' })).status, 'ok'); r.wiring.onRvInput('reason', 'سبب المستخدم الجديد');
-    const before = ui(r).rv; const res = await old;                                                             // ...and now the old reply comes back
+    const before = ui(r).rv; releaseReply(); const res = await old;                                                             // ...and now the old reply comes back
     assert.equal(res.status, 'background', 'the orchestrator already treats it as another session\'s reply');
     assert.equal(ui(r).rv, before, 'the same form object'); assert.equal(ui(r).rv.reason, 'سبب المستخدم الجديد', 'the new user\'s reason survives');
     assert.equal(ui(r).notice, null, 'no notice from the old reply'); assert.ok(has(r.html(), 'سبب المستخدم الجديد'), 'still on the page');
     r.wiring.onRvInput('reason', 'سبب المستخدم الجديد 2'); assert.equal(ui(r).rv.reason, 'سبب المستخدم الجديد 2');
     assert.equal((await r.wiring.handleAction('fve-rv-prepare')).status, 'ready'); assert.ok(ui(r).prepared, 'and a prepared card of the new user is not cleared by anything late either');
-    r.server.delay = 0;
   }
 });
 

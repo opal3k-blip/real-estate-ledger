@@ -1,3 +1,4 @@
+import { pathToFileURL as valuationPathToFileURL } from 'node:url';
 // R1-B2 / B2-3a — the REAL server service (functions/fund-valuations.cjs, unmodified) running over an in-memory Firestore stand-in.
 // Name it exactly so: "الخدمة الحقيقية فوق مخزن Firestore مزيّف". It is NOT the Firebase emulator: it has no real transaction isolation,
 // no security rules and no real Timestamp type. It proves what the server's LOGIC decides (states, payloads, separation of duties,
@@ -52,7 +53,7 @@ class MemoryFirestore {
 const ADMINS = new Set(['opal3k@gmail.com', 'ggocss@gmail.com']);
 let domainP;
 async function loadDomain() {
-  if (!domainP) domainP = import(path.join(FUNCTIONS_DIR, 'generated', 'src', 'domain', 'financial', 'xirr', 'residual-valuation.js'))
+  if (!domainP) domainP = import(valuationPathToFileURL(path.join(FUNCTIONS_DIR, 'generated', 'src', 'domain', 'financial', 'xirr', 'residual-valuation.js')).href)
     .then((m) => ({ selectResidualValuation: m.selectResidualValuation, validateValuationCandidate: m.validateValuationCandidate }));
   return domainP;
 }

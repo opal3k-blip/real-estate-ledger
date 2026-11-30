@@ -404,8 +404,21 @@ await t('43. recover(): a leftover in-flight record (tab closed mid-request) bec
 
 /* ----------------------------------------------------------------- session, day, active draft */
 await t('44. session change: all state is wiped, unsent input is gone, a late result is "background" and touches nothing of the new session', async () => {
-  const env = env0(); env.publish(); env.actions.startCreate(); fill(env.actions); env.server.delay = 15;
-  const pr = env.actions.save(); await tick(3); env.setSession(FM2); env.actions.sync();
+  const env = env0(); env.publish(); env.actions.startCreate(); fill(env.actions);
+  let markSent, releaseReply;
+  const sent = new Promise(resolve => { markSent = resolve; });
+  const holdReply = new Promise(resolve => { releaseReply = resolve; });
+  const handle = env.server.handle.bind(env.server);
+  env.server.handle = async (...args) => {
+    markSent(true);
+    try { return await handle(...args); }
+    finally { await holdReply; }
+  };
+  const pr = env.actions.save();
+  try {
+    assert.equal(await Promise.race([sent, pr.then(() => false)]), true, 'the request reached the fake server');
+    env.setSession(FM2); env.actions.sync();
+  } finally { releaseReply(); }
   const r = await pr; assert.equal(r.status, 'background');
   const st = env.actions.getState(); assert.equal(st.editor, null); assert.equal(st.awaiting, null); assert.equal(st.outcome, null);
   assert.equal(env.actions.stats().editors, 0);
@@ -590,9 +603,22 @@ await t('66. WAIT: VIEW_OVERTAKEN only on evidence of a LATER version (a hash th
   env2.publishFresh(); assert.equal(env2.actions.getState().outcome.status, 'view_overtaken');
 });
 await t('67. INPUT: typing WHILE the create request is in flight, then after it succeeded and before the snapshot: nothing is lost; the sent version is the baseline', async () => {
-  const env = env0(); env.publish(); env.actions.startCreate(); fill(env.actions); env.server.delay = 25;
-  const pr = env.actions.save(); await tick(4); assert.equal(env.runner.pending()[0].status, 'inflight');
-  assert.equal(env.actions.setField('methodNote', 'typed during the call').status, 'ok');
+  const env = env0(); env.publish(); env.actions.startCreate(); fill(env.actions);
+  let markSent, releaseReply;
+  const requestReachedServer = new Promise(resolve => { markSent = resolve; });
+  const holdReply = new Promise(resolve => { releaseReply = resolve; });
+  const handle = env.server.handle.bind(env.server);
+  env.server.handle = async (...args) => {
+    markSent(true);
+    try { return await handle(...args); }
+    finally { await holdReply; }
+  };
+  const pr = env.actions.save();
+  try {
+    assert.equal(await Promise.race([requestReachedServer, pr.then(() => false)]), true, 'the request reached the fake server');
+    assert.equal(env.runner.pending()[0]?.status, 'inflight');
+    assert.equal(env.actions.setField('methodNote', 'typed during the call').status, 'ok');
+  } finally { releaseReply(); }
   const r = await pr; assert.equal(r.status, 'success_waiting_view');
   assert.equal(lastCall(env).payload.content.methodNote, 'external appraisal', 'the request carried what was typed BEFORE it');
   let ed = env.actions.getState().editor; assert.equal(ed.mode, 'create'); assert.deepEqual(ed.dirtyPaths, ['methodNote']); assert.equal(ed.dirty, true);
