@@ -327,21 +327,30 @@ service cloud.firestore {
         && assetId != null
         && exists(/databases/$(database)/documents/opportunities/$(assetId));
     }
+    match /positionAssignments/{id}        { allow read, write: if false; }
+    match /contributionApprovals/{id}      { allow read, write: if false; match /{sub=**} { allow read, write: if false; } }
+    match /contributionApprovalKeys/{id}   { allow read, write: if false; }
+    match /capChanges/{id}                 { allow read, write: if false; }
+    match /approvalAudit/{id}              { allow read, write: if false; }
+    match /inKindReviewQueue/{id}          { allow read, write: if false; }
+    match /capGuards/{id} { allow read, write: if false; }
+    function isUnlinkedCashCall(data) {
+      return data.get('linkedCommitmentId', null) == null
+        && data.get('inKindAssetId', null) == null
+        && data.get('assetId', null) == null
+        && data.get('approvalRef', null) == null;
+    }
     match /capitalCalls/{id} {
       allow read: if isAuthorized();
-      // إنشاء عادي (يدوي) يجب أن يبدأ 'pending' دائماً بلا ربط عيني، أو يكون نداء النقل العيني
-      // التلقائي المتحقَّق أعلاه. لا إنشاء عكسي مباشر بعد الآن مهما كانت الحالة (2R-4D4-A: كان
-      // ممكناً سابقاً بحقل reversalOfId مع status='pending' ومبلغ سالب مفبرك بالكامل من العميل،
-      // دون المرور بـreverseTransaction إطلاقاً ولا أي تحقق أن الأصل موجود أو لم يُعكَس من قبل).
+      // In-kind records are written through the server approval path.
       allow create: if isFundManagerOrAbove()
         && request.resource.data.get('reversalOfId', null) == null
-        && ledgerAmountOk(request.resource.data) && (
-             (request.resource.data.get('status', null) == 'pending'
-               && request.resource.data.get('linkedCommitmentId', null) == null)
-          || linkedCommitmentOk(id, request.resource.data)
-      );
+        && isUnlinkedCashCall(request.resource.data)
+        && request.resource.data.get('status', null) == 'pending'
+        && ledgerAmountOk(request.resource.data);
       allow update: if false;
-      allow delete: if isFundManagerOrAbove() && resource.data.status == 'pending' && resource.data.linkedCommitmentId == null;
+      allow delete: if isFundManagerOrAbove() && resource.data.status == 'pending'
+        && isUnlinkedCashCall(resource.data);
     }
     match /distributions/{id} {
       allow read: if isAuthorized();

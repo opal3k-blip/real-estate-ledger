@@ -613,21 +613,8 @@ for(const [label,context] of [['outsider',ctxFor(OUTSIDER)],['anonymous',testEnv
   assert(true, '🔒 2R-4D4-B: inKindAssetId يشير لمستند opportunities غير موجود مرفوض');
   await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-EXEC-CMT-INKIND-1'), { fundId:'FND-1', investorId:'INV-1', callNumber:13, amount:200000, status:'paid', linkedCommitmentId:'CMT-INKIND-1', inKindAssetId:'OPP-1', reversalOfId:null }));
   assert(true, '🔒 2R-4D4-B: نداء نقل عيني بلا تاريخ نقل فعلي (callDate) مرفوض — التوثيق يتطلّب تاريخاً لا قيمة فقط');
-  await assertSucceeds(setDoc(doc(dbFM,'capitalCalls','CC-EXEC-CMT-INKIND-1'), { fundId:'FND-1', investorId:'INV-1', callNumber:14, callDate:'2026-01-01', amount:200000, status:'paid', linkedCommitmentId:'CMT-INKIND-1', inKindAssetId:'OPP-1', reversalOfId:null }));
-  // Phase 2R-4D4-C: معرّف مستند حتمي (CC-EXEC-<commitmentId>) يمنع تنفيذ نقل عيني مكرَّر لنفس
-  // الالتزام — أي محاولة ثانية (نقرة مزدوجة/طلب متزامن/إعادة إرسال) تُرفَض كـ"تحديث" على مستند
-  // موجود بالفعل (allow update: if false)، بصرف النظر عن تطابق البيانات المُرسَلة.
-  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-EXEC-CMT-INKIND-1'), { fundId:'FND-1', investorId:'INV-1', callNumber:15, callDate:'2026-01-02', amount:200000, status:'paid', linkedCommitmentId:'CMT-INKIND-1', inKindAssetId:'OPP-1', reversalOfId:null }));
-  assert(true, '🔒 2R-4D4-C: محاولة تنفيذ ثانية لنفس الالتزام العيني (نفس المعرّف الحتمي CC-EXEC-CMT-INKIND-1) تُرفَض كتحديث على مستند تنفيذ موجود بالفعل — لا تكرار حتى لو تطابقت البيانات تماماً');
-  // اختبار تزامن حقيقي (لا تسلسلي فقط) على تنفيذ عيني جديد: التزام ثانٍ مستقل، ثم طلبان متزامنان
-  // فعلاً عبر Promise.allSettled لنفس المعرّف الحتمي — Firestore يسلسل الكتابتين على نفس معرّف
-  // المستند، فتنجح واحدة بالضبط وتُرفَض الأخرى.
-  await testEnv.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),'commitments','CMT-INKIND-2'), { fundId:'FND-1', investorId:'INV-1', commitmentAmount:150000, dateCommitted:'2026-01-01', contributionType:'in_kind', reversalOfId:null }));
-  const execConcurrent = ()=>setDoc(doc(ctxFor(FUND_MANAGER).firestore(),'capitalCalls','CC-EXEC-CMT-INKIND-2'), { fundId:'FND-1', investorId:'INV-1', callNumber:16, callDate:'2026-01-02', amount:150000, status:'paid', linkedCommitmentId:'CMT-INKIND-2', inKindAssetId:'OPP-1', reversalOfId:null });
-  const [ex1, ex2] = await Promise.allSettled([execConcurrent(), execConcurrent()]);
-  const execSucceeded = [ex1,ex2].filter(r=>r.status==='fulfilled').length;
-  assert(execSucceeded===1, `🔒 2R-4D4-C: تزامن حقيقي على تنفيذ نقل عيني (طلبان متزامنان فعلاً لنفس المعرّف الحتمي) — نجح ${execSucceeded} بالضبط (يجب أن يكون 1)`);
-  assert(true, '✅ 2R-4D4-B: نداء نقل عيني مطابق فعلاً لالتزام in_kind حقيقي (نفس الصندوق/المستثمر/المبلغ) مع تاريخ نقل وأصل مستلَم موثَّقين (كلاهما جزء من التنفيذ المستقل الجديد، لا التوليد التلقائي القديم) ينجح كما هو متوقَّع');
+  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-EXEC-CMT-INKIND-1'), { fundId:'FND-1', investorId:'INV-1', callNumber:14, callDate:'2026-01-01', amount:200000, status:'paid', linkedCommitmentId:'CMT-INKIND-1', inKindAssetId:'OPP-1', reversalOfId:null }));
+  assert(true, 'Direct in-kind execution requires the server even when all legacy fields match.');
 }
 {
   // Phase 2R-4D4-B: انتحال حقل "by" في transactions — كان ممكناً قبل هذه المرحلة (transactionMatchesRecord

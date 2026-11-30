@@ -484,6 +484,77 @@ function fmtSARplain(v){
   return sign+s+' '+T('ر.س','SAR');
 }
 function fmtUnitPlain(numStr, unitAr, unitEn){ return numStr+' '+T(unitAr, unitEn); }
+const inKindUi = Object.create(null);   // commitmentId -> { status, loading, requested, error, amountStr, requestId, requestMinor, busy, msg, msgKind, syncN }
+function ikUi(id){ return inKindUi[id] || (inKindUi[id] = { status:null, loading:false, requested:false, error:null, amountStr:'', requestId:null, requestMinor:null, busy:false, msg:null, msgKind:null, syncN:null }); }
+function ikMinor(str){   // strict decimal parse (max 2 decimals) -> integer minor units, or null
+  const t = String(str==null?'':str).trim().replace(/,/g,'');
+  if(!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const parts = t.split('.'); return parseInt(parts[0],10)*100 + parseInt(((parts[1]||'')+'00').slice(0,2),10);
+}
+function ikFmt(m){ return (Number(m)/100).toLocaleString('en-US',{minimumFractionDigits:2, maximumFractionDigits:2}); }
+function ikNewRequestId(){ try{ if(window.crypto && crypto.randomUUID) return 'PAY-'+crypto.randomUUID(); }catch(e){} return 'PAY-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10); }
+function ikPaidCountInStore(id){ return STORE.capitalCalls.filter(cc=>cc.data.linkedCommitmentId===id && cc.data.status==='paid').length; }
+function ikServerMsg(e){
+  const m = (e && e.message) || '';
+  if(/COMMITMENT_REMAINING_EXCEEDED/.test(m)) return T('مرفوض: المبلغ يتجاوز المتبقي من قيمة الالتزام. إن ارتفعت القيمة فحدّث الالتزام أولًا عبر مسار الاعتماد.','Refused: the amount exceeds the remaining commitment value. If the value rose, update the commitment through the approval path first.');
+  if(/CAP_REMAINING_EXCEEDED/.test(m)) return T('مرفوض: المبلغ يتجاوز المتبقي من السقف المعتمد.','Refused: the amount exceeds the remaining approved cap.');
+  if(/VALUE_MISMATCH/.test(m)) return T('مرفوض: قيمة الالتزام تختلف عن القيمة المعتمدة؛ استخدم مسار تعديل القيمة المعتمد.','Refused: the commitment value differs from the approved value; use the approved value-change path.');
+  if(/ALREADY_EXISTS|already-exists|different payload/i.test(m)) return T('مرفوض: معرّف الطلب استُخدم سابقًا بمبلغ مختلف.','Refused: this request id was already used with a different amount.');
+  return m || T('تعذّر تسجيل الدفعة عبر الخادم.','The server could not post the payment.');
+}
+async function refreshInKindStatus(id){
+  const u = ikUi(id); if(u.loading) return; u.loading = true; u.requested = true;
+  try{
+    if(typeof firebase==='undefined' || !firebase.functions) throw new Error(T('خدمة الدوال غير متاحة.','Functions service is unavailable.'));
+    const resp = await firebase.functions().httpsCallable('getInKindStatus')({ commitmentId:id });
+    u.status = (resp && resp.data) || null; u.error = null; u.syncN = ikPaidCountInStore(id);
+  }catch(e){
+    u.error = (e && e.message) || 'status error';
+    // A row for a commitment that was just saved can render from the local write before the server has it: retry a few times on not-found before showing the error (the refresh button remains).
+    if(e && /not-found/.test(String(e.code||'')) && (u.nfRetry||0) < 4){ u.nfRetry = (u.nfRetry||0) + 1; u.loading = false; setTimeout(()=>{ u.error = null; refreshInKindStatus(id); }, 1500); return; }
+  }
+  u.loading = false; render();
+}
+function ikEnsureStatus(id){   // called while rendering a row; schedules at most one load, and one reload when the paid entries in the live data changed
+  const u = ikUi(id); if(u.loading) return;
+  if(!u.requested || (u.status && u.syncN!==null && u.syncN!==ikPaidCountInStore(id))){ u.requested = true; u.syncN = ikPaidCountInStore(id); setTimeout(()=>refreshInKindStatus(id),0); }
+}
+async function submitInKindPayment(id){
+  const u = ikUi(id); if(u.busy) return;
+  const minor = ikMinor(u.amountStr);
+  if(minor===null || minor<=0){ u.msg = T('أدخل مبلغًا موجبًا بخانتين عشريتين كحد أقصى.','Enter a positive amount with at most 2 decimals.'); u.msgKind='bad'; render(); return; }
+  const st = u.status; if(!st || !st.approvalId){ u.msg = T('لا يوجد اعتماد موثّق لهذا الالتزام.','No documented approval for this commitment.'); u.msgKind='bad'; render(); return; }
+  if(u.requestId===null || u.requestMinor!==minor){ u.requestId = ikNewRequestId(); u.requestMinor = minor; }   // the SAME id is reused while the same amount is retried
+  u.busy = true; u.msg = null; render();
+  try{
+    const resp = await firebase.functions().httpsCallable('postInKindContribution')({ commitmentId:id, approvalRef:st.approvalId, requestId:u.requestId, amount:minor/100 });
+    const d = (resp && resp.data) || {};
+    u.msg = d.replay ? T('هذا الطلب سُجّل سابقًا — أُعيد القيد نفسه ولم يُنشأ قيد إضافي.','This request was already recorded — the original entry was returned, no extra entry was created.')
+                     : T('سُجّلت الدفعة.','Payment recorded.');
+    u.msgKind = 'ok'; u.amountStr = ''; u.requestId = null; u.requestMinor = null;
+  }catch(e){ u.msg = ikServerMsg(e); u.msgKind = 'bad'; }
+  u.busy = false; u.requested = false; u.syncN = null; u.loading = false;
+  await refreshInKindStatus(id);
+}
+function inKindCellHtml(c){
+  const id = c.id, u = ikUi(id); ikEnsureStatus(id);
+  const s = u.status; const m = u.msg ? `<div class="note" data-inkind-msg="${u.msgKind||''}" style="font-size:11px; margin-top:4px; color:${u.msgKind==='ok'?'var(--good,#15803d)':'var(--bad,#b91c1c)'};">${esc(u.msg)}</div>` : '';
+  if(!s) return `<span class="note" style="font-size:11px;" data-inkind-state="${u.error?'error':'loading'}">${u.error? '⚠️ '+esc(u.error) : T('جارٍ تحميل حالة النقل…','Loading transfer status…')}</span>${m}`;
+  const badge = { active:'✅ '+T('معتمد — الدفع متاح','Approved — payments open'), draft:'📝 '+T('مسودة اعتماد','Approval draft'), value_approved:'⏳ '+T('بانتظار اعتماد النقل (FC وLG)','Awaiting transfer approvals (FC and LG)'),
+    no_approval:'🛑 '+T('بلا اعتماد — مراجعة يدوية','No approval — manual review'), legacy_transferred:'✅ '+T('نُقل بالمسار القديم','Transferred (legacy flow)') }[s.state] || esc(s.state);
+  const money = `<div class="mono" data-inkind-numbers style="font-size:11px; margin-top:3px; line-height:1.7;">
+      ${T('قيمة الالتزام','Commitment')}: <b data-k="commitment">${ikFmt(s.commitmentMinor)}</b> · ${T('المدفوع','Paid')}: <b data-k="paid">${ikFmt(s.paidCommitmentMinor)}</b><br>
+      ${T('المتبقي من الالتزام','Remaining (commitment)')}: <b data-k="rem-commitment">${ikFmt(s.remainingCommitmentMinor)}</b>
+      ${s.approvalId? ` · ${T('المتبقي من السقف المعتمد','Remaining (approved cap)')}: <b data-k="rem-cap">${ikFmt(s.remainingCapMinor)}</b> ${T('من','of')} ${ikFmt(s.capMinor)}` : ''}<br>
+      ${s.canPay? `${T('أقصى دفعة تالية','Max next payment')}: <b data-k="max-next">${ikFmt(s.maxNextPaymentMinor)}</b>` : ''}</div>`;
+  const pay = s.canPay ? `<div style="margin-top:5px; display:flex; gap:6px; align-items:center;">
+      <input type="text" inputmode="decimal" dir="ltr" class="mono" style="width:120px;" placeholder="0.00" data-inkind-amount="${esc(id)}" value="${esc(u.amountStr)}" ${u.busy?'disabled':''}>
+      <button class="btn btn-sm btn-primary" data-action="ik-pay" data-id="${esc(id)}" ${u.busy?'disabled':''}>${u.busy? T('جارٍ التسجيل…','Posting…') : T('تسجيل دفعة عينية','Post in-kind payment')}</button></div>`
+    : (s.reason? `<div class="note" data-inkind-reason style="font-size:11px; margin-top:3px;">${esc(s.reason)}</div>` : '');
+  const list = (s.payments&&s.payments.length)? `<div class="note" data-inkind-payments="${s.payments.length}" style="font-size:11px; margin-top:3px;">${s.payments.map(p=>`#${p.callNumber||'?'} ${ikFmt(p.amountMinor)}`).join(' · ')}</div>` : '';
+  return `<span class="note" style="font-size:11px;" data-inkind-state="${esc(s.state)}">${badge}</span> <button class="btn btn-sm btn-ghost" data-action="ik-refresh" data-id="${esc(id)}" title="${T('تحديث الحالة','Refresh status')}">🔄</button>${money}${pay}${list}${m}`;
+}
+
 function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function todayStr(){ return new Date().toISOString().slice(0,10); }
 /* التقويم الهجري — يعتمد على دعم المتصفح المدمج (Intl) بدون أي مكتبة خارجية؛ يعود بسلسلة فاضية بأمان لو غير مدعوم */
@@ -3467,7 +3538,7 @@ function renderFundDetail(fundId){
         ${ifForm.draft.contributionType==='in_kind'? `<div class="field"><label><span>${T('الأصل/الفرصة المرتبطة بالمساهمة العينية','Asset linked to in-kind contribution')}</span></label><select name="inKindAssetId"><option value="">${T('غير مرتبطة بأصل محدد','Not tied to a specific asset')}</option>${(fund.data.assetIds||[]).map(oid=>{ const opp=opportunities.find(o=>o.id===oid); return `<option value="${oid}" ${ifForm.draft.inKindAssetId===oid?'selected':''}>${esc((opp&&opp.data&&opp.data.meta&&opp.data.meta.name)||oid)}</option>`; }).join('')}</select></div>` : ''}
         ${ifForm.draft.reversalOfId? ifField('سبب العكس/التصحيح','Reversal / Correction Reason','notes', ifForm.draft.notes) : ''}
       </div>
-      ${ifForm.draft.contributionType==='in_kind'? `<p class="note" style="margin:6px 0 0;">${T('يسجَّل هذا فقط تعهُّد المساهمة العينية (الوعد بنقل الأصل) — النقل الفعلي وتاريخه والأصل المستلَم يُوثَّقان لاحقاً عبر زر "تنفيذ النقل" في جدول الالتزامات بعد الحفظ.','This only records the in-kind pledge (the promise to transfer the asset) — the actual transfer, its date, and the received asset are documented afterward via the "Execute Transfer" button in the commitments table.')}</p>` : ''}
+      ${ifForm.draft.contributionType==='in_kind' ? `<p class='note' data-inkind-form-note>${T('لا يُسجَّل أي نقل عيني عند الحفظ. بعد الاعتماد الموثّق، تُسجَّل الدفعات من صف الالتزام.','Saving records the commitment. After documented approval, post payments from the commitment row.')}</p>` : ''}
       <div style="display:flex; gap:8px; margin-top:8px;"><button class="btn btn-primary btn-sm" data-action="if-save" data-kind="commitment">💾 ${T('حفظ','Save')}</button><button class="btn btn-ghost btn-sm" data-action="if-cancel-form">${T('إلغاء','Cancel')}</button></div>
     </div>` : '';
   const execInKindForm = ifForm && ifForm.kind==='executeInKind' ? `
@@ -3551,7 +3622,7 @@ function renderFundDetail(fundId){
           <td>${c.data.contributionType==='in_kind'? `<span class="badge" title="${esc(c.data.inKindDescription||'')}">🏗️ ${T('عيني','In-Kind')}</span>${c.data.inKindDescription? ` <span class="note" style="font-size:11px;">— ${esc(c.data.inKindDescription)}</span>`:''}${c.data.inKindAssetId? ` <span class="note" style="font-size:11px;">(${esc((opportunities.find(o=>o.id===c.data.inKindAssetId)?.data?.meta?.name)||c.data.inKindAssetId)})</span>`:''}` : `<span class="badge">💵 ${T('نقدي','Cash')}</span>`}</td>
           <td class="num mono">${fmtSAR(c.data.commitmentAmount)}</td><td class="mono">${esc(c.data.dateCommitted)}</td>
           <td style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
-            ${c.data.contributionType==='in_kind' && !c.data.reversalOfId ? (exec
+            ${c.data.contributionType==='in_kind' && !c.data.reversalOfId ? (DB ? inKindCellHtml(c) : exec
               ? `<span class="badge" title="${T('تاريخ التنفيذ','Execution date')}: ${esc(exec.data.callDate)}">✅ ${T('مُنفَّذ','Executed')} <span class="note" style="font-size:11px;">${esc(exec.data.callDate)}</span></span>`
               : `<button class="btn btn-sm" data-action="if-open-execute-inkind" data-id="${c.id}" title="${T('تسجيل تنفيذ نقل الملكية العينية فعلياً (تاريخ ووثيقة النقل)','Record the actual in-kind transfer execution (date and asset)')}">🏗️ ${T('تنفيذ النقل','Execute Transfer')}</button>`
             ) : ''}
@@ -4090,7 +4161,10 @@ document.addEventListener('click', async (e)=>{
     render();
     return;
   }
+  if(action==='ik-refresh'){ await refreshInKindStatus(el.dataset.id); return; }
+  if(action==='ik-pay'){ await submitInKindPayment(el.dataset.id); return; }
   if(action==='if-open-execute-inkind'){
+    if(DB){ await refreshInKindStatus(el.dataset.id); return; }
     // Phase 2R-4D4-B: فتح نموذج تنفيذ نقل عيني — القيمة (commitmentAmount) تُنسَخ من الالتزام
     // ولا تُعرَض كحقل قابل للتعديل (انظر execInKindForm)، فلا مجال لتزييف "القيمة المعتمدة" هنا؛
     // الحقول القابلة للتعديل فقط هما تاريخ النقل الفعلي والأصل المستلَم من أجله.
@@ -4191,25 +4265,18 @@ document.addEventListener('click', async (e)=>{
         inKindAssetId: draft.inKindAssetId,
       }) };
       if(DB){
-        try{
-          await DB.collection('capitalCalls').doc(ccId).set(JSON.parse(JSON.stringify(ccRec.data)));
-        }catch(e){
-          console.warn('executeInKind: rejected as duplicate execution (expected if resubmitted):', e && e.message);
-          alert(T('يبدو أن هذا النقل نُفِّذ للتو (ربما بنقرة مزدوجة أو من جلسة أخرى) — لن يُنشأ تنفيذ مكرَّر.','It looks like this transfer was just executed (perhaps a double-click or another session) — a duplicate execution will not be created.'));
-          ifForm = null;
-          render();
-          return;
-        }
-      } else {
-        if(STORE.capitalCalls.some(o=>o.id===ccId)){
-          alert(T('تم تنفيذ نقل هذه المساهمة العينية مسبقاً.','This in-kind contribution has already been executed.'));
-          ifForm = null;
-          render();
-          return;
-        }
-        STORE.capitalCalls.push(ccRec);
-        saveIfLocal('capitalCalls');
+        ifForm = null;
+        await refreshInKindStatus(draft.commitmentId);
+        return;
       }
+      if(STORE.capitalCalls.some(o=>o.id===ccId)){
+        alert(T('تم تنفيذ نقل هذه المساهمة العينية مسبقاً.','This in-kind contribution has already been executed.'));
+        ifForm = null;
+        render();
+        return;
+      }
+      STORE.capitalCalls.push(ccRec);
+      saveIfLocal('capitalCalls');
       await logIfTransaction({ type:'capitalCall', action:'create', relatedId:ccId, fundId:draft.fundId, investorId:draft.investorId, amount:draft.commitmentAmount }, 'capitalCall-create-'+ccId);
       ifForm = null;
       render();
@@ -4284,6 +4351,7 @@ document.addEventListener('click', async (e)=>{
     }
     const id = ifForm.editId || uid(ifPrefixFor(kind));
     await persistIfRecord(coll, { id, data: ifForm.draft });
+    if(DB && isNew && kind==='commitment' && ifForm.draft.contributionType==='in_kind' && !ifForm.draft.reversalOfId) alert(T('لا يُسجَّل أي نقل عيني عند الحفظ. بعد الاعتماد الموثّق، تُسجَّل الدفعات من صف الالتزام.','Saving records the commitment. After documented approval, post payments from the commitment row.'));
     if(isNew && (kind==='capitalCall' || kind==='distribution')){
       await logIfTransaction({ type:kind, action:'create', relatedId:id, fundId:ifForm.draft.fundId, investorId:ifForm.draft.investorId, amount:ifForm.draft.amount }, kind+'-create-'+id);
     }
@@ -5375,6 +5443,7 @@ function exportOpportunityPptx(id){
 }
 
 document.addEventListener('input', (e)=>{
+  if(e.target?.dataset?.inkindAmount !== undefined){ ikUi(e.target.dataset.inkindAmount).amountStr = e.target.value; return; }
   if(e.target.closest && e.target.closest('#app '+UNSAVED_ROW_SELECTOR)) markUnsavedEdits();
   if(!wizard) return;
   const t = e.target;

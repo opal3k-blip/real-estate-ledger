@@ -1103,3 +1103,57 @@ exports._internal = { deepDiff, fieldLabel, FIELD_LABELS, IGNORE_PATHS, actorFro
 Object.assign(exports, require('./monday-sync'));
   
 Object.assign(exports, require('./monday-webhook'));  
+
+function membershipProblem(snap) {
+  if (!snap || !snap.exists) return 'Not an authorized team member.';
+  const expiresAt = (snap.data() || {}).expiresAt;
+  if (expiresAt === null) return null;
+  if (expiresAt === undefined || typeof expiresAt !== 'object' || typeof expiresAt.toMillis !== 'function') return 'Team access expiry is missing or not a valid timestamp.';
+  const expiryMs = expiresAt.toMillis();
+  if (!Number.isFinite(expiryMs)) return 'Team access expiry is invalid.';
+  if (expiryMs <= Date.now()) return 'Team access has expired.';
+  return null;
+}
+
+function safeId(v) { return typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('/') && v !== '.' && v !== '..'; }
+async function lockCapGuardTx(tx, fundId, investorId) {
+  if (!safeId(fundId) || !safeId(investorId)) throw new HttpsError('invalid-argument', 'fundId and investorId must be plain ids.');
+  const ref = db.collection('capGuards').doc(`${fundId}__${investorId}`);
+  await tx.get(ref);
+  return ref;
+}
+function bumpCapGuardTx(tx, ref) { tx.set(ref, { v: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() }, { merge: true }); }
+function requireContributionEmail(request) {
+  const email = requireEmail(request);
+  if (request.auth.token.email_verified !== true) {
+    throw new HttpsError('permission-denied', 'E-mail address is not verified.');
+  }
+  return email;
+}
+
+async function authorizeContributionTx(tx, email, minRole) {
+  if (isAdminEmail(email)) return;
+  const problem = membershipProblem(await tx.get(db.collection('team_members').doc(email)));
+  if (problem) throw new HttpsError('permission-denied', problem);
+  const snapshot = await tx.get(db.collection('team_roles').doc(email));
+  const role = snapshot.data()?.role;
+  const ranks = { analyst: 1, senior_ic: 2, fund_manager: 3, admin: 4 };
+  if (!Object.hasOwn(ranks, role) || ranks[role] < ranks[minRole]) {
+    throw new HttpsError('permission-denied', `Requires ${minRole} role.`);
+  }
+}
+
+const contributionApprovals = require('./contribution-approvals')({
+  db, FieldValue, onCall, HttpsError, requireEmail: requireContributionEmail,
+  membershipProblem, safeId, lockCapGuardTx, bumpCapGuardTx,
+  authorizeInTx: authorizeContributionTx,
+});
+Object.assign(exports, contributionApprovals.callables);
+
+exports.postInKindContribution = onCall(async (request) => {
+  const email = requireContributionEmail(request);
+  if (request.data?.approvalRef == null) {
+    throw new HttpsError('failed-precondition', 'MANUAL_REVIEW: a documented contribution approval is required.');
+  }
+  return contributionApprovals.postInKindTranche(request, email);
+});
