@@ -71,7 +71,7 @@ function setup({ demo = false, previews = [{ verdict: GREEN }], approve, mem = n
           const displayedMatches = payload.displayedDocHash === undefined ? null : payload.displayedDocHash === docHash;
           return { data: { docHash, displayedMatches, verdict: p.verdict, inputHash: 'x', engineVersion: 'v', ready: true, invalidMetrics: [] } };
         }
-        if (name === 'approveOpportunity') { if (approve) return approve(payload); return { data: { ok: true, decisionId: 'D1' } }; }
+        if (name === 'approveOpportunityV2') { if (approve) return approve(payload); return { data: { ok: true, decisionId: 'D1' } }; }
         throw new Error('unexpected callable ' + name);
       },
     }),
@@ -104,7 +104,7 @@ function setup({ demo = false, previews = [{ verdict: GREEN }], approve, mem = n
   const refresh = async () => { for (const h of f.handlers) { const r = await h('ic-refresh-preview', { dataset: { id: 'O1' } }); if (r) return; } };
   return { f, calls, alerts, saved, setOpp, setServer, html, setForm, decide, discard, refresh, mem };
 }
-const approveCalls = (t) => t.calls.filter((c) => c.name === 'approveOpportunity');
+const approveCalls = (t) => t.calls.filter((c) => c.name === 'approveOpportunityV2');
 const previewCalls = (t) => t.calls.filter((c) => c.name === 'getApprovalPreview');
 
 check('rendering the detail fetches the server preview once and shows a loading note until it is ready', async () => {

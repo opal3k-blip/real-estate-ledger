@@ -543,7 +543,7 @@ export function registerICWorkflow(core){
         }
 
         try{
-          const callable = firebase.functions().httpsCallable('approveOpportunity');
+          const callable = firebase.functions().httpsCallable('approveOpportunityV2');
           const resp = await callable(JSON.parse(JSON.stringify(payloadToSend)));
           decisionId = resp && resp.data ? resp.data.decisionId : null;
           // نتيجة نهائية (نجاح) — أي محاولة تالية على هذه الفرصة قرار جديد بمعرّف جديد.
