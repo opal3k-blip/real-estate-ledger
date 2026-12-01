@@ -551,7 +551,7 @@ function inKindCellHtml(c){
       <input type="text" inputmode="decimal" dir="ltr" class="mono" style="width:120px;" placeholder="0.00" data-inkind-amount="${esc(id)}" value="${esc(u.amountStr)}" ${u.busy?'disabled':''}>
       <button class="btn btn-sm btn-primary" data-action="ik-pay" data-id="${esc(id)}" ${u.busy?'disabled':''}>${u.busy? T('جارٍ التسجيل…','Posting…') : T('تسجيل دفعة عينية','Post in-kind payment')}</button></div>`
     : (s.reason? `<div class="note" data-inkind-reason style="font-size:11px; margin-top:3px;">${esc(s.reason)}</div>` : '');
-  const list = (s.payments&&s.payments.length)? `<div class="note" data-inkind-payments="${s.payments.length}" style="font-size:11px; margin-top:3px;">${s.payments.map(p=>`#${p.callNumber||'?'} ${ikFmt(p.amountMinor)}`).join(' · ')}</div>` : '';
+  const list = (s.payments&&s.payments.length)? `<div class="note" data-inkind-payments="${s.payments.length}" style="font-size:11px; margin-top:3px;">${s.payments.map(p=>`#${p.callNumber||'?'} ${ikFmt(p.amountMinor)}${p.reversed ? ' ('+T('معكوسة','Reversed')+')' : ''}`).join(' · ')}</div>` : '';
   return `<span class="note" style="font-size:11px;" data-inkind-state="${esc(s.state)}">${badge}</span> <button class="btn btn-sm btn-ghost" data-action="ik-refresh" data-id="${esc(id)}" title="${T('تحديث الحالة','Refresh status')}">🔄</button>${money}${pay}${list}${m}`;
 }
 
@@ -3516,6 +3516,7 @@ function renderFundDetail(fundId){
   const s = fundLedgerSummary(fundId);
   const cmts = commitmentsForFund(fundId);
   const calls = capitalCallsFor(fundId);
+  const reversedCallIds = new Set(calls.map(c => c.data.reversalOfId).filter(Boolean));
   const dists = distributionsFor(fundId);
   // فرز الالتزامات نقدي/عيني — يخدم سؤال المستخدم المباشر: هل يمكن أن يدخل نفس الصندوق
   // مستثمراً نقدياً (مثلاً بنك أو صندوق تقاعد) بجانب مستثمر عيني (مالك الأرض يُدخل الأرض
@@ -3639,14 +3640,14 @@ function renderFundDetail(fundId){
       <thead><tr><th>${T('المستثمر','Investor')}</th><th>#</th><th>${T('التاريخ','Date')}</th><th>${T('المبلغ','Amount')}</th><th>${T('الحالة','Status')}</th><th></th></tr></thead>
       <tbody>
         ${calls.length===0? `<tr><td colspan="6" style="text-align:center; color:var(--ink-faint); padding:16px;">${T('لا توجد نداءات بعد','No capital calls yet')}</td></tr>` : calls.map(c=>`
-          <tr><td>${esc(investorName(c.data.investorId))}${c.data.linkedCommitmentId? ` <span class="note" style="font-size:11px;">(🏗️ ${T('نقل عيني تلقائي','auto in-kind transfer')})</span>`:''}${c.data.reversalOfId? ` <span class="note" style="font-size:11px;" title="${T('قيد عكسي','reversal entry')}">↩️</span>`:''}</td><td class="mono">${c.data.callNumber}</td><td class="mono">${esc(c.data.callDate)}</td><td class="num mono">${fmtSAR(c.data.amount)}</td>
-          <td><span class="tag">${CAPITAL_CALL_STATUS_LABEL[c.data.status]||c.data.status}</span></td>
+          <tr><td>${esc(investorName(c.data.investorId))}${c.data.linkedCommitmentId? ` <span class="note" style="font-size:11px;">(🏗️ ${T('دفعة عينية','In-kind payment')})</span>`:''}${c.data.reversalOfId? ` <span class="note" style="font-size:11px;" title="${T('قيد عكسي','reversal entry')}">↩️</span>`:''}</td><td class="mono">${c.data.callNumber}</td><td class="mono">${esc(c.data.callDate)}</td><td class="num mono">${fmtSAR(c.data.amount)}</td>
+          <td><span class="tag">${c.data.reversalOfId ? T('قيد عكسي','Reversal entry') : reversedCallIds.has(c.id) ? T('معكوس','Reversed') : CAPITAL_CALL_STATUS_LABEL[c.data.status]||c.data.status}</span></td>
           <td style="display:flex; gap:4px;">
             ${(!c.data.linkedCommitmentId && c.data.status==='pending')? `<button class="btn btn-sm btn-ghost" data-action="if-approve" data-kind="capitalCall" data-id="${c.id}" title="${T('اعتماد (بوابة إلزامية قبل الترحيل)','Approve (mandatory gate before posting)')}">✅</button>`:''}
             ${(!c.data.linkedCommitmentId && c.data.status==='pending')? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="capitalCall" data-id="${c.id}">🗑️</button>`:''}
             ${(!c.data.linkedCommitmentId && c.data.status==='approved')? `<button class="btn btn-sm btn-ghost" data-action="if-mark-paid" data-kind="capitalCall" data-id="${c.id}" title="${T('تعليم كمسدَّد (ترحيل نهائي)','Mark paid (final posting)')}">✓</button>`:''}
             ${(!c.data.linkedCommitmentId && c.data.status==='approved')? `<button class="btn btn-sm btn-ghost" data-action="if-waive" data-kind="capitalCall" data-id="${c.id}" title="${T('تعليم كمعفى/مُلغى (ترحيل نهائي)','Mark waived (final posting)')}">⛔</button>`:''}
-            ${c.data.linkedCommitmentId? `<span class="note" style="font-size:11px;" title="${T('نداء مرتبط بمساهمة عينية — عكس الالتزام نفسه يُنشئ عكساً لهذه الدفعة تلقائياً','Call linked to an in-kind commitment — reversing the commitment auto-generates a reversal for this call')}">🔒</span>` : ((c.data.status==='paid'||c.data.status==='waived')? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="capitalCall" data-id="${c.id}" title="${T('نداء مُرحَّل — لا يمكن حذفه؛ أنشئ قيد عكسي بدل ذلك','Posted capital call — cannot be deleted; create a reversal entry instead')}">↩️</button>` : '')}
+            ${c.data.reversalOfId || reversedCallIds.has(c.id) ? '' : c.data.linkedCommitmentId? `<span class="note" style="font-size:11px;" title="${T('نداء مرتبط بمساهمة عينية','Call linked to an in-kind commitment')}">🔒</span>` : ((c.data.status==='paid'||c.data.status==='waived')? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="capitalCall" data-id="${c.id}" title="${T('نداء مُرحَّل — لا يمكن حذفه؛ أنشئ قيد عكسي بدل ذلك','Posted capital call — cannot be deleted; create a reversal entry instead')}">↩️</button>` : '')}
           </td></tr>
         `).join('')}
       </tbody>
