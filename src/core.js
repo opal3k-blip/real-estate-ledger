@@ -3457,7 +3457,7 @@ function renderIfInvestorsTab(){
             <td class="mono">${esc(inv.data.phone)}</td>
             <td style="display:flex; gap:6px;">
               <button class="btn btn-sm btn-ghost" data-action="if-edit" data-kind="investor" data-id="${inv.id}">✎</button>
-              <button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="investor" data-id="${inv.id}">🗑️</button>
+              ${canOperateFundLedger() ? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="investor" data-id="${inv.id}">🗑️</button>` : ''}
             </td>
           </tr>
         `).join('')}
@@ -3501,7 +3501,7 @@ function renderIfFundsTab(){
             <td style="display:flex; gap:6px;">
               <button class="btn btn-sm" data-action="if-open-fund" data-id="${f.id}">${T('فتح','Open')} ↗</button>
               <button class="btn btn-sm btn-ghost" data-action="if-edit" data-kind="fund" data-id="${f.id}">✎</button>
-              <button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="fund" data-id="${f.id}">🗑️</button>
+              ${canOperateFundLedger() ? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="fund" data-id="${f.id}">🗑️</button>` : ''}
             </td>
           </tr>`;
         }).join('')}
@@ -3510,7 +3510,16 @@ function renderIfFundsTab(){
   </div>`;
 }
 
+function canOperateFundLedger(){
+  if(!DB) return true;
+  if(!authReady || !currentUser?.email || accessDenied) return false;
+  const email = currentUser.email.toLowerCase();
+  return isAdmin(currentUser)
+    || (STORE.team_roles || []).some(rec=>rec.id===email && rec.data.role==='fund_manager');
+}
+
 function renderFundDetail(fundId){
+  const canOperateLedger = canOperateFundLedger();
   const fund = STORE.funds.find(f=>f.id===fundId);
   if(!fund) { return `<div class="panel"><div class="empty">${T('الصندوق غير موجود','Fund not found')}</div></div>`; }
   const s = fundLedgerSummary(fundId);
@@ -3603,6 +3612,10 @@ function renderFundDetail(fundId){
     <div style="display:flex; flex-wrap:wrap; gap:8px;">
       ${opportunities.map(o=>{
         const linked = (fund.data.assetIds||[]).includes(o.id);
+        if(!canOperateLedger){
+          const status = linked ? T('مرتبط','Linked') : T('غير مرتبط','Not linked');
+          return `<span class="tag">${esc(o.data.meta.name||o.id)} · ${status}</span>`;
+        }
         return `<button class="btn btn-sm ${linked?'btn-primary':'btn-ghost'}" data-action="if-toggle-asset" data-fund="${fundId}" data-opp="${o.id}">${linked?'✓ ':''}${esc(o.data.meta.name||o.id)}</button>`;
       }).join('') || `<span class="note">${T('لا توجد فرص مسجّلة بعد لربطها','No recorded opportunities to link yet')}</span>`}
     </div>
@@ -3627,7 +3640,7 @@ function renderFundDetail(fundId){
               ? `<span class="badge" title="${T('تاريخ التنفيذ','Execution date')}: ${esc(exec.data.callDate)}">✅ ${T('مُنفَّذ','Executed')} <span class="note" style="font-size:11px;">${esc(exec.data.callDate)}</span></span>`
               : `<button class="btn btn-sm" data-action="if-open-execute-inkind" data-id="${c.id}" title="${T('تسجيل تنفيذ نقل الملكية العينية فعلياً (تاريخ ووثيقة النقل)','Record the actual in-kind transfer execution (date and asset)')}">🏗️ ${T('تنفيذ النقل','Execute Transfer')}</button>`
             ) : ''}
-            <button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="commitment" data-id="${c.id}" title="${T('التزام مُرحَّل — لا يمكن حذفه؛ أنشئ قيد عكسي بدل ذلك','Posted commitment — cannot be deleted; create a reversal entry instead')}">↩️</button>
+            ${canOperateLedger ? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="commitment" data-id="${c.id}" title="${T('التزام مُرحَّل — لا يمكن حذفه؛ أنشئ قيد عكسي بدل ذلك','Posted commitment — cannot be deleted; create a reversal entry instead')}">↩️</button>` : ''}
           </td></tr>
         `;}).join('')}
       </tbody>
@@ -3643,11 +3656,11 @@ function renderFundDetail(fundId){
           <tr><td>${esc(investorName(c.data.investorId))}${c.data.linkedCommitmentId? ` <span class="note" style="font-size:11px;">(🏗️ ${T('دفعة عينية','In-kind payment')})</span>`:''}${c.data.reversalOfId? ` <span class="note" style="font-size:11px;" title="${T('قيد عكسي','reversal entry')}">↩️</span>`:''}</td><td class="mono">${c.data.callNumber}</td><td class="mono">${esc(c.data.callDate)}</td><td class="num mono">${fmtSAR(c.data.amount)}</td>
           <td><span class="tag">${c.data.reversalOfId ? T('قيد عكسي','Reversal entry') : reversedCallIds.has(c.id) ? T('معكوس','Reversed') : CAPITAL_CALL_STATUS_LABEL[c.data.status]||c.data.status}</span></td>
           <td style="display:flex; gap:4px;">
-            ${(!c.data.linkedCommitmentId && c.data.status==='pending')? `<button class="btn btn-sm btn-ghost" data-action="if-approve" data-kind="capitalCall" data-id="${c.id}" title="${T('اعتماد (بوابة إلزامية قبل الترحيل)','Approve (mandatory gate before posting)')}">✅</button>`:''}
-            ${(!c.data.linkedCommitmentId && c.data.status==='pending')? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="capitalCall" data-id="${c.id}">🗑️</button>`:''}
-            ${(!c.data.linkedCommitmentId && c.data.status==='approved')? `<button class="btn btn-sm btn-ghost" data-action="if-mark-paid" data-kind="capitalCall" data-id="${c.id}" title="${T('تعليم كمسدَّد (ترحيل نهائي)','Mark paid (final posting)')}">✓</button>`:''}
-            ${(!c.data.linkedCommitmentId && c.data.status==='approved')? `<button class="btn btn-sm btn-ghost" data-action="if-waive" data-kind="capitalCall" data-id="${c.id}" title="${T('تعليم كمعفى/مُلغى (ترحيل نهائي)','Mark waived (final posting)')}">⛔</button>`:''}
-            ${c.data.reversalOfId || reversedCallIds.has(c.id) ? '' : c.data.linkedCommitmentId? `<span class="note" style="font-size:11px;" title="${T('نداء مرتبط بمساهمة عينية','Call linked to an in-kind commitment')}">🔒</span>` : ((c.data.status==='paid'||c.data.status==='waived')? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="capitalCall" data-id="${c.id}" title="${T('نداء مُرحَّل — لا يمكن حذفه؛ أنشئ قيد عكسي بدل ذلك','Posted capital call — cannot be deleted; create a reversal entry instead')}">↩️</button>` : '')}
+            ${canOperateLedger && (!c.data.linkedCommitmentId && c.data.status==='pending')? `<button class="btn btn-sm btn-ghost" data-action="if-approve" data-kind="capitalCall" data-id="${c.id}" title="${T('اعتماد (بوابة إلزامية قبل الترحيل)','Approve (mandatory gate before posting)')}">✅</button>`:''}
+            ${canOperateLedger && (!c.data.linkedCommitmentId && c.data.status==='pending')? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="capitalCall" data-id="${c.id}">🗑️</button>`:''}
+            ${canOperateLedger && (!c.data.linkedCommitmentId && c.data.status==='approved')? `<button class="btn btn-sm btn-ghost" data-action="if-mark-paid" data-kind="capitalCall" data-id="${c.id}" title="${T('تعليم كمسدَّد (ترحيل نهائي)','Mark paid (final posting)')}">✓</button>`:''}
+            ${canOperateLedger && (!c.data.linkedCommitmentId && c.data.status==='approved')? `<button class="btn btn-sm btn-ghost" data-action="if-waive" data-kind="capitalCall" data-id="${c.id}" title="${T('تعليم كمعفى/مُلغى (ترحيل نهائي)','Mark waived (final posting)')}">⛔</button>`:''}
+            ${c.data.reversalOfId || reversedCallIds.has(c.id) ? '' : c.data.linkedCommitmentId? `<span class="note" style="font-size:11px;" title="${T('نداء مرتبط بمساهمة عينية','Call linked to an in-kind commitment')}">🔒</span>` : ((canOperateLedger && (c.data.status==='paid'||c.data.status==='waived'))? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="capitalCall" data-id="${c.id}" title="${T('نداء مُرحَّل — لا يمكن حذفه؛ أنشئ قيد عكسي بدل ذلك','Posted capital call — cannot be deleted; create a reversal entry instead')}">↩️</button>` : '')}
           </td></tr>
         `).join('')}
       </tbody>
@@ -3663,10 +3676,10 @@ function renderFundDetail(fundId){
           <tr><td>${esc(investorName(d.data.investorId))}${d.data.reversalOfId? ` <span class="note" style="font-size:11px;" title="${T('قيد عكسي','reversal entry')}">↩️</span>`:''}</td><td class="mono">${esc(d.data.distDate)}</td><td class="num mono">${fmtSAR(d.data.amount)}</td><td>${esc(d.data.type)}</td>
           <td><span class="tag">${DISTRIBUTION_STATUS_LABEL[d.data.status]||d.data.status}</span></td>
           <td style="display:flex; gap:4px;">
-            ${d.data.status==='declared'? `<button class="btn btn-sm btn-ghost" data-action="if-approve" data-kind="distribution" data-id="${d.id}" title="${T('اعتماد (بوابة إلزامية قبل الترحيل)','Approve (mandatory gate before posting)')}">✅</button>`:''}
-            ${d.data.status==='declared'? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="distribution" data-id="${d.id}">🗑️</button>`:''}
-            ${d.data.status==='approved'? `<button class="btn btn-sm btn-ghost" data-action="if-mark-paid" data-kind="distribution" data-id="${d.id}" title="${T('تعليم كمصروف (ترحيل نهائي)','Mark paid (final posting)')}">✓</button>`:''}
-            ${d.data.status==='paid'? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="distribution" data-id="${d.id}" title="${T('توزيعة مُرحَّلة — لا يمكن حذفها؛ أنشئ قيد عكسي بدل ذلك','Posted distribution — cannot be deleted; create a reversal entry instead')}">↩️</button>` : ''}
+            ${canOperateLedger && d.data.status==='declared'? `<button class="btn btn-sm btn-ghost" data-action="if-approve" data-kind="distribution" data-id="${d.id}" title="${T('اعتماد (بوابة إلزامية قبل الترحيل)','Approve (mandatory gate before posting)')}">✅</button>`:''}
+            ${canOperateLedger && d.data.status==='declared'? `<button class="btn btn-sm btn-ghost" data-action="if-delete" data-kind="distribution" data-id="${d.id}">🗑️</button>`:''}
+            ${canOperateLedger && d.data.status==='approved'? `<button class="btn btn-sm btn-ghost" data-action="if-mark-paid" data-kind="distribution" data-id="${d.id}" title="${T('تعليم كمصروف (ترحيل نهائي)','Mark paid (final posting)')}">✓</button>`:''}
+            ${canOperateLedger && d.data.status==='paid'? `<button class="btn btn-sm btn-ghost" data-action="if-reverse" data-kind="distribution" data-id="${d.id}" title="${T('توزيعة مُرحَّلة — لا يمكن حذفها؛ أنشئ قيد عكسي بدل ذلك','Posted distribution — cannot be deleted; create a reversal entry instead')}">↩️</button>` : ''}
           </td></tr>
         `).join('')}
       </tbody>
@@ -4206,6 +4219,7 @@ document.addEventListener('click', async (e)=>{
     return;
   }
   if(action==='if-reverse'){
+    if(!canOperateFundLedger()) return;
     // إنشاء قيد عكسي (المرحلة السادسة) — يفتح نموذج الإنشاء العادي (editId:null، فيُنشئ سجلاً
     // جديداً دائماً عبر if-save، لا يعدّل الأصل) مع مبلغ عكسي/سالب وreversalOfId يشير للأصل.
     // لماذا نفتح النموذج بدل الحفظ فوراً: يحتاج مدير الصندوق فرصة كتابة سبب العكس (notes) قبل
@@ -4370,6 +4384,7 @@ document.addEventListener('click', async (e)=>{
     return;
   }
   if(action==='if-delete'){
+    if(!canOperateFundLedger()) return;
     const kind = el.dataset.kind, id = el.dataset.id;
     if(kind==='fund'){
       // Phase 2R-4D4-C: حذف الصندوق لم يعد عملية عميل مباشرة (firestore.rules: allow delete: if
@@ -4426,6 +4441,7 @@ document.addEventListener('click', async (e)=>{
     return;
   }
   if(action==='if-toggle-asset'){
+    if(!canOperateFundLedger()) return;
     const fundId = el.dataset.fund, oppId = el.dataset.opp;
     const fund = STORE.funds.find(f=>f.id===fundId);
     if(!fund) return;
@@ -4625,6 +4641,7 @@ document.addEventListener('click', async (e)=>{
     return;
   }
   if(action==='if-approve'){
+    if(!canOperateFundLedger()) return;
     // بوابة الاعتماد (المرحلة السادسة-ب) — الانتقال الإلزامي الوحيد من مسودة (pending/declared)
     // نحو الترحيل: pending/declared → approved. يعمل فقط لـ capitalCall/distribution (commitments
     // لا مسودة لها أصلاً — مُرحَّلة من لحظة الإنشاء كما صُمِّمت في المرحلة السادسة).
@@ -4662,6 +4679,7 @@ document.addEventListener('click', async (e)=>{
     return;
   }
   if(action==='if-mark-paid'){
+    if(!canOperateFundLedger()) return;
     const kind = el.dataset.kind, id = el.dataset.id;
     const coll = ifCollFor(kind);
     const rec = STORE[coll].find(r=>r.id===id);
@@ -4696,6 +4714,7 @@ document.addEventListener('click', async (e)=>{
     return;
   }
   if(action==='if-waive'){
+    if(!canOperateFundLedger()) return;
     // مسار الترحيل الثاني الوحيد لنداء رأس المال (capitalCall فقط — لا مقابل له في
     // DISTRIBUTION_STATUS): إعفاء/إلغاء بدل السداد، لكن بعد الاعتماد أيضاً — نفس البوابة تماماً.
     const kind = el.dataset.kind, id = el.dataset.id;
