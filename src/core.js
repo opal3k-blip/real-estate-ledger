@@ -2378,7 +2378,7 @@ function renderTable(){
           return `<tr data-action="open-detail" data-id="${o.id}">
             <td><input type="checkbox" data-action="toggle-compare" data-id="${o.id}" ${compareIds.includes(o.id)?'checked':''}></td>
             <td><b>${esc(o.data.meta.name||T('بدون اسم','Unnamed'))}</b><div style="font-size:11px;color:var(--ink-faint);" class="mono">${o.id}</div></td>
-            <td><span class="tag tag-${o.data.meta.oppType==='income'?'income':o.data.meta.oppType==='development'?'dev':'land'}">${ti.ic} ${T(ti.t,ti.en)}</span></td>
+            <td><span class="tag tag-${o.data.meta.oppType==='income'?'income':o.data.meta.oppType==='development'?'dev':'land'}">${ti ? ti.ic + ' ' + T(ti.t,ti.en) : T('نوع غير محدد','Unknown type')}</span></td>
             <td>${esc(o.data.meta.city)}</td>
             <td>${esc(o.data.meta.tier)}</td>
             <td class="num mono">${_g?blockedBadge(_g):fmtSAR(c.TPC)}</td>
@@ -2401,7 +2401,7 @@ function checkRow(c){
   return rows.map(r=>{
     const pass = r.v>=r.min;
     const vs = r.fmt==='pct'? fmtPct(r.v) : r.v.toFixed(2)+'×';
-    const ms = r.fmt==='pct'? fmtPct(r.min) : r.min.toFixed(2)+'×';
+    const ms = r.fmt==='pct'? fmtPct(r.min) : (r.min == null ? '—' : r.min.toFixed(2))+'×';
     return `<tr><td>${r.k}</td><td class="num">${vs}</td><td class="num">≥ ${ms}</td>
       <td><span class="pill" style="background:${pass?'var(--good-soft)':'var(--bad-soft)'};color:${pass?'var(--good)':'var(--bad)'}">${pass?'✅ '+T('متجاوز','Passed'):'❌ '+T('دون الهدف','Below Target')}</span></td></tr>`;
   }).join('');
@@ -3536,7 +3536,7 @@ function renderFundDetail(fundId){
         ${ifField(ifForm.draft.contributionType==='in_kind'?'القيمة المتفَق عليها':'مبلغ الالتزام', ifForm.draft.contributionType==='in_kind'?'Agreed Value':'Commitment Amount','commitmentAmount', ifForm.draft.commitmentAmount, {type:'number'})}
         ${ifField('تاريخ الالتزام','Date Committed','dateCommitted', ifForm.draft.dateCommitted, {type:'date'})}
         ${ifForm.draft.contributionType==='in_kind'? ifField('وصف المساهمة العينية (مثال: أرض المشروع)','In-Kind Description (e.g. project land)','inKindDescription', ifForm.draft.inKindDescription) : ''}
-        ${ifForm.draft.contributionType==='in_kind'? `<div class="field"><label><span>${T('الأصل/الفرصة المرتبطة بالمساهمة العينية','Asset linked to in-kind contribution')}</span></label><select name="inKindAssetId"><option value="">${T('غير مرتبطة بأصل محدد','Not tied to a specific asset')}</option>${(fund.data.assetIds||[]).map(oid=>{ const opp=opportunities.find(o=>o.id===oid); return `<option value="${oid}" ${ifForm.draft.inKindAssetId===oid?'selected':''}>${esc((opp&&opp.data&&opp.data.meta&&opp.data.meta.name)||oid)}</option>`; }).join('')}</select></div>` : ''}
+        ${ifForm.draft.contributionType==='in_kind'? `<div class="field"><label><span>${T('الأصل/الفرصة المرتبطة بالمساهمة العينية','Asset linked to in-kind contribution')}</span></label><select name="inKindAssetId" data-if-field="inKindAssetId"><option value="">${T('غير مرتبطة بأصل محدد','Not tied to a specific asset')}</option>${(fund.data.assetIds||[]).map(oid=>{ const opp=opportunities.find(o=>o.id===oid); return `<option value="${oid}" ${ifForm.draft.inKindAssetId===oid?'selected':''}>${esc((opp&&opp.data&&opp.data.meta&&opp.data.meta.name)||oid)}</option>`; }).join('')}</select></div>` : ''}
         ${ifForm.draft.reversalOfId? ifField('سبب العكس/التصحيح','Reversal / Correction Reason','notes', ifForm.draft.notes) : ''}
       </div>
       ${ifForm.draft.contributionType==='in_kind' ? `<p class='note' data-inkind-form-note>${T('لا يُسجَّل أي نقل عيني عند الحفظ. بعد الاعتماد الموثّق، تُسجَّل الدفعات من صف الالتزام.','Saving records the commitment. After documented approval, post payments from the commitment row.')}</p>` : ''}
@@ -4558,7 +4558,7 @@ document.addEventListener('click', async (e)=>{
         }
       };
       try{
-        await firebase.functions().httpsCallable('linkAssetToFund')({ fundId, oppId, unlink: !linking, expectedVersion: priorAssetLinkEvents, requestId: buildRequestId(!linking, null) });
+        await firebase.functions().httpsCallable('linkAssetToFundV2')({ fundId, oppId, unlink: !linking, expectedVersion: priorAssetLinkEvents, requestId: buildRequestId(!linking, null) });
       }catch(e){
         const msg = (e && e.message) || '';
         if(await handleStaleOrUnknown(msg)) return;
@@ -4569,7 +4569,7 @@ document.addEventListener('click', async (e)=>{
           const reason = prompt(T('هذا الأصل له مساهمة عينية مُنفَّذة ومخصَّصة له — فكّ الربط سيُتيم ذلك النقل. أدخل سبب تصحيح موثَّق لتجاوز هذا كمشرف، أو اترك الحقل فارغاً للإلغاء:','This asset has an executed in-kind contribution earmarked to it — unlinking would orphan that transfer. Enter a documented correction reason to override this as an admin, or leave blank to cancel:'));
           if(reason && reason.trim()){
             try{
-              await firebase.functions().httpsCallable('linkAssetToFund')({ fundId, oppId, unlink: true, correctionReason: reason.trim(), expectedVersion: priorAssetLinkEvents, requestId: buildRequestId(true, reason.trim()) });
+              await firebase.functions().httpsCallable('linkAssetToFundV2')({ fundId, oppId, unlink: true, correctionReason: reason.trim(), expectedVersion: priorAssetLinkEvents, requestId: buildRequestId(true, reason.trim()) });
             }catch(e2){
               const msg2 = (e2 && e2.message) || '';
               if(await handleStaleOrUnknown(msg2)) return;
@@ -5444,6 +5444,12 @@ function exportOpportunityPptx(id){
 }
 
 document.addEventListener('input', (e)=>{
+  const field = e.target?.dataset?.ifField;
+  if(ifForm && field !== undefined){
+    // Keep unsaved values in the draft when background snapshots repaint the form.
+    if(field !== 'contributionType') setPath(ifForm.draft, field, e.target.value);
+    return;
+  }
   if(e.target?.dataset?.inkindAmount !== undefined){ ikUi(e.target.dataset.inkindAmount).amountStr = e.target.value; return; }
   if(e.target.closest && e.target.closest('#app '+UNSAVED_ROW_SELECTOR)) markUnsavedEdits();
   if(!wizard) return;
@@ -5460,6 +5466,11 @@ document.addEventListener('input', (e)=>{
   updateLivePreview();
 });
 document.addEventListener('change', (e)=>{
+  if(ifForm && e.target?.dataset?.ifField === 'contributionType'){
+    ifReadForm();
+    render();
+    return;
+  }
   if(e.target.closest && e.target.closest('#app '+UNSAVED_ROW_SELECTOR)) markUnsavedEdits();
   const t = e.target;
   if(t.dataset && t.dataset.action==='filter-city'){ dashFilterCity = t.value; render(); return; }

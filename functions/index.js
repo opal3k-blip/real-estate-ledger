@@ -1161,3 +1161,7 @@ async function postApprovedInKindContribution(request) {
 // Stage the new endpoint first. At cutover the old name enforces the same approval gate.
 exports.postInKindContributionV2 = onCall(postApprovedInKindContribution);
 exports.postInKindContribution = onCall(postApprovedInKindContribution);
+
+// Versioned endpoints let the new Hosting release use the updated callable contracts.
+exports.approveOpportunityV2 = exports.approveOpportunity;
+exports.linkAssetToFundV2 = exports.linkAssetToFund;
