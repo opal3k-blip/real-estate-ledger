@@ -922,7 +922,7 @@ function build0809CashFlowsStandard(core, wb, d, c, A, U, R05, DB07){
   const lastRow9 = B9.rows.length;
   push9(['','']);
   const rIRR9 = push9(['🔒 Equity IRR (معادلة IRR على الصفوف أعلاه)', null], 'note');
-  const rMOIC9 = push9(['🔒 MOIC (مجموع التوزيعات الموجبة ÷ |التدفق الأول|)', null], 'note');
+  const rMOIC9 = push9(['🔒 MOIC (مجموع التوزيعات الموجبة ÷ إجمالي النقد المستثمر)', null], 'note');
   const ws09 = xlNewSheet(wb, '09_Equity CF', B9.rows, B9.kinds, { colWidths:[46,26] });
   colorize(ws09, B9.kinds, S9);
 
@@ -935,10 +935,10 @@ function build0809CashFlowsStandard(core, wb, d, c, A, U, R05, DB07){
     else xlSetFormula(ws09, rn, 2, netOpF, '#,##0;(#,##0);"-"');
   });
   xlSetFormula(ws09, rIRR9, 2, `IRR(B${firstRow9}:B${lastRow9}${irrGuessArg(c.equityIRR)})`, '0.0%');
-  // المقام = إجمالي رأس المال المُستثمَر فعلياً (contributedEquity + investorSideFees في compute()) —
+  // المقام = إجمالي رأس المال المُستثمَر فعلياً (investorCashInvested = contributedEquity في compute()) —
   // مجموع القيم المطلقة لكل التدفقات السالبة عبر كل السنوات (لا التدفق الأول فقط — قد تُوجَد نداءات
-  // رأسمالية إضافية خلال سنوات الإنشاء) زائد رسوم الاشتراك مرة إضافية (نفس ازدواج compute() المتعمَّد).
-  const moicDenomF9 = `-SUMIF(B${firstRow9}:B${lastRow9},"<0")+${ref(A.subscriptionFee)}*${SU_ref(SU,U.equity)}`;
+  // رأسمالية إضافية خلال سنوات الإنشاء). رسم الاشتراك مُضمَّن أصلاً في تدفق السنة 0 فلا يُضاف ثانية.
+  const moicDenomF9 = `-SUMIF(B${firstRow9}:B${lastRow9},"<0")`;
   xlSetFormula(ws09, rMOIC9, 2, `SUMIF(B${firstRow9}:B${lastRow9},">0")/(${moicDenomF9})`, '0.00"×"');
 
   return { ws09, firstRow9, lastRow9, rIRR8, rNPV8, rIRR9, rMOIC9 };
@@ -966,7 +966,7 @@ async function build0809CashFlowsWithChart(core, wb, d, c, A, U, R05, O06, DB07,
     const rMOIC = B.push(['🔒 MOIC (مجموع التوزيعات الموجبة ÷ إجمالي رأس المال المُستثمَر)', null], 'note');
     ws09 = xlNewSheet(wb, '09_Equity CF', B.rows, B.kinds, { colWidths:[46,26] });
     xlSetFormula(ws09, rIRR, 2, `IRR(B${firstRow}:B${lastRow}${irrGuessArg(c.equityIRR)})`, '0.0%');
-    const moicDenomF = `-SUMIF(B${firstRow}:B${lastRow},"<0")+'${AS2}'!B${A.subscriptionFee}*'${SU2}'!B${U.equity}`;
+    const moicDenomF = `-SUMIF(B${firstRow}:B${lastRow},"<0")`;
     xlSetFormula(ws09, rMOIC, 2, `SUMIF(B${firstRow}:B${lastRow},">0")/(${moicDenomF})`, '0.00"×"');
     firstRowForChart = firstRow; lastRowForChart = lastRow;
     rIRR9 = rIRR; rMOIC9 = rMOIC;
