@@ -696,10 +696,12 @@ export function createFinancialEngine(dependencies = {}){
     const totalDistrib = equityCF.slice(1).reduce((a,b)=>a+Math.max(0,b),0);
     const investorSideFees = o.subscription.subscriptionFee*equity;
     const contributedEquity = equityCF.reduce((sum, cf)=> sum + (cf<0 ? Math.abs(cf) : 0), 0);
-    const investorCashInvested = contributedEquity + investorSideFees;
-    // MOIC للمستثمر يجب أن يعكس كل النقد المدفوع فعلياً: مساهمة البداية + أي نداءات حقوق ملكية لاحقة
-    // تظهر كتدفقات سالبة في equityCF + رسوم الاشتراك. هذا يمنع تضخيم MOIC/PIC/Waterfall عندما تظهر
-    // shortfalls تشغيلية أو تمويلية بعد السنة صفر.
+    // رسم الاشتراك مُضمَّن أصلاً في equityCF[0] (= -equity - subscriptionFee*equity، انظر أعلاه)،
+    // أي أنه داخل contributedEquity. لذا investorCashInvested = contributedEquity دون إضافة الرسم مرة ثانية
+    // (إضافته كانت تعدّ الرسم مرتين في مقام MOIC/ROI بينما يعدّه IRR مرة واحدة).
+    // MOIC للمستثمر يعكس كل النقد المدفوع فعلياً: مساهمة البداية + رسم الاشتراك + أي نداءات حقوق ملكية
+    // لاحقة تظهر كتدفقات سالبة في equityCF. investorSideFees يبقى حقلاً معلوماتياً فقط.
+    const investorCashInvested = contributedEquity;
     const MOIC = investorCashInvested>0 ? totalDistrib/investorCashInvested : 0;
     const DPI = MOIC; const RVPI = 0; const TVPI = DPI+RVPI;
 
@@ -711,7 +713,7 @@ export function createFinancialEngine(dependencies = {}){
     if(investorCashInvested<=0){
       paybackPeriod = 0;
     } else {
-      let cum = (equityCF[0]||0) - investorSideFees;
+      let cum = (equityCF[0]||0); // equityCF[0] يتضمن رسم الاشتراك أصلاً
       for(let yr=1; yr<equityCF.length; yr++){
         const prevCum = cum;
         cum += equityCF[yr];
