@@ -3144,7 +3144,25 @@ function renderAuthLoading(){
     </div>
   `;
 }
+let smsChallenge = null;
+function handleSignInError(err){
+  if(err.code === 'auth/multi-factor-auth-required'){
+    const resolver = err.resolver;
+    const hint = resolver?.hints?.find(item => item.factorId === 'phone');
+    if(hint){ smsChallenge = { resolver, hint, verificationId: null }; return; }
+  }
+  authError = authErrorMessage(err);
+}
+
 function renderLogin(){
+  if(smsChallenge){
+    const busy = authBusy ? ' disabled' : '';
+    const error = authError ? '<p role="alert">' + esc(authError) + '</p>' : '';
+    const code = smsChallenge.verificationId ? '<div class="field"><label for="auth-mfa-code">' + T('رمز التحقق','Verification code') + '</label><input id="auth-mfa-code" inputmode="numeric" autocomplete="one-time-code" dir="ltr"></div>' : '';
+    const action = smsChallenge.verificationId ? 'auth-mfa-verify' : 'auth-mfa-send';
+    const label = smsChallenge.verificationId ? T('تحقق','Verify') : T('إرسال رمز SMS','Send SMS code');
+    return '<div style="max-width:420px;margin:10vh auto;padding:24px" class="panel"><h2>' + T('التحقق الثنائي','Two-step verification') + '</h2>' + error + code + '<button class="btn btn-primary" data-action="' + action + '"' + busy + '>' + label + '</button> <button class="btn" data-action="auth-mfa-cancel"' + busy + '>' + T('إلغاء','Cancel') + '</button></div>';
+  }
   return `
     <div style="min-height:90vh; display:flex; align-items:center; justify-content:center; padding:24px;">
       <div class="panel" style="width:100%; max-width:420px; padding:8px;">
@@ -3928,7 +3946,7 @@ document.addEventListener('click', async (e)=>{
     if(!email || !password){ authError = T('الرجاء إدخال البريد الإلكتروني وكلمة المرور.','Please enter your email and password.'); render(); return; }
     authError = ''; authBusy = true; render();
     try{ await firebase.auth().signInWithEmailAndPassword(email, password); }
-    catch(err){ authError = authErrorMessage(err); }
+    catch(err){ handleSignInError(err); }
     authBusy = false; render();
     return;
   }
@@ -3937,8 +3955,35 @@ document.addEventListener('click', async (e)=>{
     try{
       const provider = new firebase.auth.GoogleAuthProvider();
       await firebase.auth().signInWithPopup(provider);
-    }catch(err){ authError = authErrorMessage(err); }
+    }catch(err){ handleSignInError(err); }
     authBusy = false; render();
+    return;
+  }
+  if(action==='auth-mfa-cancel' || action==='auth-mfa-send' || action==='auth-mfa-verify'){
+    if(authBusy || !smsChallenge) return;
+    if(action==='auth-mfa-cancel'){ smsChallenge = null; authError = ''; render(); return; }
+    const challenge = smsChallenge;
+    const sending = action === 'auth-mfa-send';
+    const code = document.getElementById('auth-mfa-code')?.value.trim();
+    if(sending ? challenge.verificationId : (!challenge.verificationId || !code)) return;
+    authError = ''; authBusy = true; render();
+    let captchaHost, verifier;
+    try{
+      if(sending){
+        captchaHost = document.createElement('div');
+        document.body.appendChild(captchaHost);
+        verifier = new firebase.auth.RecaptchaVerifier(captchaHost, { size: 'invisible' });
+        const provider = new firebase.auth.PhoneAuthProvider();
+        challenge.verificationId = await provider.verifyPhoneNumber({ multiFactorHint: challenge.hint, session: challenge.resolver.session }, verifier);
+      }else{
+        const credential = firebase.auth.PhoneAuthProvider.credential(challenge.verificationId, code);
+        await challenge.resolver.resolveSignIn(firebase.auth.PhoneMultiFactorGenerator.assertion(credential));
+        smsChallenge = null;
+      }
+    }catch(err){ authError = authErrorMessage(err); }
+    finally{
+      try{ verifier?.clear(); } finally { captchaHost?.remove(); authBusy = false; render(); }
+    }
     return;
   }
   if(action==='sign-out'){
