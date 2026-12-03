@@ -6,7 +6,8 @@
     "postinstall": "node scripts/fix-stream-json-legacy-paths.cjs",
     "pretest": "node -e \"require('fs').copyFileSync('../../firestore.rules','./firestore.rules')\"",
     "pretest:load": "node -e \"require('fs').copyFileSync('../../firestore.rules','./firestore.rules')\"",
-    "test": "firebase emulators:exec --only firestore --project demo-test \"node rules.test.mjs && node transactions-canonical-id.test.mjs && node team-roles-write-denial.test.mjs\"",
+    "test:glob": "node glob-compat.test.mjs",
+    "test": "node glob-compat.test.mjs && firebase emulators:exec --only firestore --project demo-test \"node rules.test.mjs && node transactions-canonical-id.test.mjs && node team-roles-write-denial.test.mjs\"",
     "pretest:fm-denial": "node -e \"require('fs').copyFileSync('../../firestore.rules','./firestore.rules')\"",
     "test:fm-denial": "firebase emulators:exec --only firestore --project demo-test \"node team-roles-write-denial.test.mjs\"",
     "pretest:emulator": "node -e \"require('fs').copyFileSync('../../firestore.rules','./firestore.rules')\"",
@@ -28,6 +29,7 @@
     "@firebase/firestore": {
       "@grpc/grpc-js": "1.14.6"
     },
-    "tar": "8.0.2"
+    "tar": "8.0.2",
+    "glob": "14.0.7"
   }
 }
