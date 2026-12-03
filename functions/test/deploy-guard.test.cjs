@@ -70,7 +70,7 @@ const withRoot = async fn => { const tmp = makeRoot(); try { await fn(tmp); } fi
       fs.appendFileSync(path.join(tmp, 'src/domain/validation/debt-coverage.js'), '\n// intended change\n');
       assert.equal(check(tmp).ok, false); build(tmp); assert.equal(check(tmp).ok, true);
       for (const f of ['src/domain/validation/risk-classification.js', 'functions/generated/src/domain/validation/risk-classification.js']) {
-        const p = path.join(tmp, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/\n/g, '\r\n'));
+        const p = path.join(tmp, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/\r?\n/g, '\r\n'));
       }
       assert.equal(check(tmp).ok, true, 'CRLF working-tree copies of source and bundle still verify');
     });
