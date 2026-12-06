@@ -540,8 +540,13 @@ function inKindCellHtml(c){
   const id = c.id, u = ikUi(id); ikEnsureStatus(id);
   const s = u.status; const m = u.msg ? `<div class="note" data-inkind-msg="${u.msgKind||''}" style="font-size:11px; margin-top:4px; color:${u.msgKind==='ok'?'var(--good,#15803d)':'var(--bad,#b91c1c)'};">${esc(u.msg)}</div>` : '';
   if(!s) return `<span class="note" style="font-size:11px;" data-inkind-state="${u.error?'error':'loading'}">${u.error? '⚠️ '+esc(u.error) : T('جارٍ تحميل حالة النقل…','Loading transfer status…')}</span>${m}`;
-  const badge = { active:'✅ '+T('معتمد — الدفع متاح','Approved — payments open'), draft:'📝 '+T('مسودة اعتماد','Approval draft'), value_approved:'⏳ '+T('بانتظار اعتماد النقل (FC وLG)','Awaiting transfer approvals (FC and LG)'),
+  const badge = { active:'✅ '+(s.canPay ? T('معتمد — الدفع متاح','Approved — payments open') : T('معتمد — الدفع غير متاح','Approved — payment unavailable')), draft:'📝 '+T('مسودة اعتماد','Approval draft'), value_approved:'⏳ '+T('بانتظار اعتماد النقل (FC وLG)','Awaiting transfer approvals (FC and LG)'),
     no_approval:'🛑 '+T('بلا اعتماد — مراجعة يدوية','No approval — manual review'), legacy_transferred:'✅ '+T('نُقل بالمسار القديم','Transferred (legacy flow)') }[s.state] || esc(s.state);
+  const reason = {
+    ASSET_NOT_LINKED: T('اربط الأصل المعتمد بالصندوق لإتاحة الدفع.','Link the approved asset to the fund before posting a payment.'),
+    ASSET_NOT_FOUND: T('الأصل المعتمد لم يعد موجودًا.','The approved asset no longer exists.'),
+    APPROVAL_SCOPE_MISMATCH: T('بيانات الموافقة لا تطابق بيانات الالتزام.','The approval does not match the commitment.')
+  }[s.reasonCode] || s.reason;
   const money = `<div class="mono" data-inkind-numbers style="font-size:11px; margin-top:3px; line-height:1.7;">
       ${T('قيمة الالتزام','Commitment')}: <b data-k="commitment">${ikFmt(s.commitmentMinor)}</b> · ${T('المدفوع','Paid')}: <b data-k="paid">${ikFmt(s.paidCommitmentMinor)}</b><br>
       ${T('المتبقي من الالتزام','Remaining (commitment)')}: <b data-k="rem-commitment">${ikFmt(s.remainingCommitmentMinor)}</b>
@@ -550,7 +555,7 @@ function inKindCellHtml(c){
   const pay = s.canPay ? `<div style="margin-top:5px; display:flex; gap:6px; align-items:center;">
       <input type="text" inputmode="decimal" dir="ltr" class="mono" style="width:120px;" placeholder="0.00" data-inkind-amount="${esc(id)}" value="${esc(u.amountStr)}" ${u.busy?'disabled':''}>
       <button class="btn btn-sm btn-primary" data-action="ik-pay" data-id="${esc(id)}" ${u.busy?'disabled':''}>${u.busy? T('جارٍ التسجيل…','Posting…') : T('تسجيل دفعة عينية','Post in-kind payment')}</button></div>`
-    : (s.reason? `<div class="note" data-inkind-reason style="font-size:11px; margin-top:3px;">${esc(s.reason)}</div>` : '');
+    : (reason? `<div class="note" data-inkind-reason style="font-size:11px; margin-top:3px;">${esc(reason)}</div>` : '');
   const list = (s.payments&&s.payments.length)? `<div class="note" data-inkind-payments="${s.payments.length}" style="font-size:11px; margin-top:3px;">${s.payments.map(p=>`#${p.callNumber||'?'} ${ikFmt(p.amountMinor)}${p.reversed ? ' ('+T('معكوسة','Reversed')+')' : ''}`).join(' · ')}</div>` : '';
   return `<span class="note" style="font-size:11px;" data-inkind-state="${esc(s.state)}">${badge}</span> <button class="btn btn-sm btn-ghost" data-action="ik-refresh" data-id="${esc(id)}" title="${T('تحديث الحالة','Refresh status')}">🔄</button>${money}${pay}${list}${m}`;
 }

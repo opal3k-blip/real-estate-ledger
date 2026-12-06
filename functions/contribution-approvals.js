@@ -112,6 +112,11 @@ module.exports = function makeContributionApprovals(env) {
     return a.termsHash === termsHash(a, a.approvalVersion) && ['cmt2', 'inkind1_fc', 'inkind1_lg'].every((k) => ap[k] && ap[k].version === a.approvalVersion);
   };
 
+  function fundHasAsset(fundSnapshot, assetId) {
+    const assetIds = fundSnapshot.data()?.assetIds;
+    return Array.isArray(assetIds) && assetIds.includes(assetId);
+  }
+
   // Called from postInKindContribution inside its transaction (cap guard already locked, commitment already read). Throws on any failure.
   async function gateInKindTx(tx, { email, approvalRef, commitmentId, commitment: c, amount }) {
     await positionTx(tx, email, 'FM', c.fundId);
@@ -122,7 +127,7 @@ module.exports = function makeContributionApprovals(env) {
     if (a.fundId !== c.fundId || a.investorId !== c.investorId) throw bad('failed-precondition', 'Approval does not match this fund and investor.');
     if (a.commitmentId !== commitmentId) throw bad('failed-precondition', 'This commitment is not covered by the approval.');
     if (!c.inKindAssetId || a.assetId !== c.inKindAssetId) throw bad('failed-precondition', 'Asset mismatch: the commitment asset differs from the approved asset.');
-    if (!fSnap.exists || !Array.isArray((fSnap.data() || {}).assetIds) || !fSnap.data().assetIds.includes(a.assetId)) throw bad('failed-precondition', 'The approved asset is no longer linked to this fund.');
+    if (!fundHasAsset(fSnap, a.assetId)) throw bad('failed-precondition', 'The approved asset is no longer linked to this fund.');
     if (!(await tx.get(db.collection('opportunities').doc(a.assetId))).exists) throw bad('failed-precondition', 'The approved asset no longer exists.');
     if (a.status !== 'active') throw bad('failed-precondition', `Approvals are incomplete (status ${a.status}).`);
     if (!completeAt(a)) throw bad('failed-precondition', 'Transfer approvals are not bound to the current approval version.');
@@ -384,10 +389,24 @@ module.exports = function makeContributionApprovals(env) {
     const remCap = a.capMinor - paidTriple;
     const bound = completeAt(a); const valueOk = commitMinor === a.agreedValueMinor;
     const active = a.status === 'active' && bound && valueOk;
-    const max = active ? Math.max(0, Math.min(commitMinor - paidC, remCap)) : 0;
     let reason = null;
-    if (a.status !== 'active') reason = `Approvals incomplete (${a.status}).`; else if (!bound) reason = 'Transfer approvals are not bound to the current version.'; else if (!valueOk) reason = 'Commitment value differs from the approved value; use the approved value-change path.'; else if (max === 0) reason = 'No remaining amount.';
-    return Object.assign(out, { approvalId: a.id, state: a.status, version: a.approvalVersion, valueBasis: a.valueBasis, aboveValuation: !!a.aboveValuation, agreedValueMinor: a.agreedValueMinor, shareValuationMinor: a.shareValuationMinor, capMinor: a.capMinor, paidTripleMinor: paidTriple, remainingCapMinor: remCap, canPay: active && max > 0, maxNextPaymentMinor: max, reason });
+    let reasonCode = null;
+    if (a.status !== 'active') reason = `Approvals incomplete (${a.status}).`;
+    else if (!bound) reason = 'Transfer approvals are not bound to the current version.';
+    else if (!valueOk) reason = 'Commitment value differs from the approved value; use the approved value-change path.';
+    else if (a.fundId !== c.fundId || a.investorId !== c.investorId || !safeId(a.assetId) || a.assetId !== c.inKindAssetId) {
+      reasonCode = 'APPROVAL_SCOPE_MISMATCH';
+      reason = 'Approval does not match this commitment, fund, investor or asset.';
+    } else if (!fundHasAsset(await read(db.collection('funds').doc(c.fundId)), a.assetId)) {
+      reasonCode = 'ASSET_NOT_LINKED';
+      reason = 'The approved asset is no longer linked to this fund.';
+    } else if (!(await read(db.collection('opportunities').doc(a.assetId))).exists) {
+      reasonCode = 'ASSET_NOT_FOUND';
+      reason = 'The approved asset no longer exists.';
+    }
+    const max = active && !reason ? Math.max(0, Math.min(commitMinor - paidC, remCap)) : 0;
+    if (!reason && max === 0) reason = 'No remaining amount.';
+    return Object.assign(out, { approvalId: a.id, state: a.status, version: a.approvalVersion, valueBasis: a.valueBasis, aboveValuation: !!a.aboveValuation, agreedValueMinor: a.agreedValueMinor, shareValuationMinor: a.shareValuationMinor, capMinor: a.capMinor, paidTripleMinor: paidTriple, remainingCapMinor: remCap, canPay: max > 0, maxNextPaymentMinor: max, reason, reasonCode });
   });
 
   // Legacy in-kind commitments with no documented approval and no posted transfer go to a manual-review queue (create-once). Idempotent.

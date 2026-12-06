@@ -124,6 +124,33 @@ const auth = (email, extra) => ({ token: Object.assign({ email, email_verified: 
     await assert.rejects(fns.getInKindStatus({ auth: auth('ik-stranger@example.com'), data: { commitmentId: CMT } }), code('permission-denied'));
   });
 
+  await test('payment readiness follows fund asset linkage while approval remains active', async () => {
+    const fund = db.collection('funds').doc(FUND);
+    await fund.update({ assetIds: [] });
+
+    const blocked = await status();
+    assert.equal(blocked.state, 'active');
+    assert.equal(blocked.canPay, false);
+    assert.equal(blocked.maxNextPaymentMinor, 0);
+    assert.equal(blocked.reasonCode, 'ASSET_NOT_LINKED');
+    assert.equal(blocked.remainingCommitmentMinor, COMMIT_MINOR);
+    assert.equal(blocked.remainingCapMinor, CAP_MINOR);
+
+    await assert.rejects(
+      pay('IK-PAY-UNLINKED', 1),
+      (error) => error.code === 'failed-precondition' && /no longer linked/.test(error.message)
+    );
+    assert.equal((await paidCalls()).length, 0);
+    assert.equal(await data('capGuards', GUARD), null);
+
+    await fund.update({ assetIds: [ASSET] });
+    const restored = await status();
+    assert.equal(restored.state, 'active');
+    assert.equal(restored.canPay, true);
+    assert.equal(restored.maxNextPaymentMinor, Math.min(COMMIT_MINOR, CAP_MINOR));
+    assert.equal(restored.reasonCode, null);
+  });
+
   // ---- 5. Pay twice with the same requestId ----
   const PAY1_SAR = 400000, PAY1_MINOR = PAY1_SAR * 100;
   let firstId;
