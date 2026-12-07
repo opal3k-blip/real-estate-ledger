@@ -1143,6 +1143,21 @@ async function authorizeContributionTx(tx, email, minRole) {
   }
 }
 
+// Project execution uses separate documents and never writes the financial ledger.
+// pilot-registration:begin
+const projectExecutionPilotProjectId = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT;
+const projectExecutionPilotFirestoreHost = process.env.FIRESTORE_EMULATOR_HOST;
+const projectExecutionPilot = require('./project-execution-pilot.cjs')({
+  db, HttpsError, requireEmail: requireContributionEmail, membershipProblem,
+  projectId: projectExecutionPilotProjectId,
+  emulatorHost: projectExecutionPilotFirestoreHost,
+});
+// The same condition as the runtime guard: outside Staging and a local emulator the function is not exported at all.
+const projectExecutionPilotRegistration = require('./project-execution-pilot.cjs').registrationFor(
+  projectExecutionPilotProjectId, projectExecutionPilotFirestoreHost);
+if (projectExecutionPilotRegistration) exports.projectExecutionPilot = onCall(projectExecutionPilotRegistration, projectExecutionPilot);
+// pilot-registration:end
+
 const contributionApprovals = require('./contribution-approvals')({
   db, FieldValue, onCall, HttpsError, requireEmail: requireContributionEmail,
   membershipProblem, safeId, lockCapGuardTx, bumpCapGuardTx,

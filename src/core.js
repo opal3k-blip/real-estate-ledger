@@ -107,7 +107,7 @@ function blockedVerdictLabel(g){
    banner of the opportunity memo (used by the alert center). No hook = empty string. */
 const _memoTopHooks = [];
 function registerMemoTopSection(fn){ _memoTopHooks.push(fn); }
-function renderMemoTopExtensions(d,c,rec){ return _memoTopHooks.map(fn=>{ try{ return fn(d,c,rec)||''; }catch(e){ console.error('memo top extension error:', e); return ''; } }).join(''); }
+function renderMemoTopExtensions(d,c,rec,context){ return _memoTopHooks.map(fn=>{ try{ return fn(d,c,rec,context)||''; }catch(e){ console.error('memo top extension error:', e); return ''; } }).join(''); }
 function registerActionHandler(fn){ _actionHandlerHooks.push(fn); }
 function registerAssetLinkGuard(fn){ _assetLinkGuardHooks.push(fn); }
 function renderTopbarExtensions(){ return _topbarButtonHooks.map(fn=>{ try{ return fn()||''; }catch(e){ console.error('topbar extension error:', e); return ''; } }).join(''); }
@@ -2462,7 +2462,7 @@ function renderBlockedMemo(rec,d,c,g,ti,reportDates,vcls,vlbl){
      in the memo (no KPIs, sensitivity, benchmark, optimizer, scenarios, feature sections).
      Only identity, the not-approved verdict, the alert center and an explanatory note. */
   return `
-  ${memoHeaderHtml(rec,d,ti,reportDates,vcls,vlbl)}${renderMemoTopExtensions(d,c,rec)}
+  ${memoHeaderHtml(rec,d,ti,reportDates,vcls,vlbl)}${renderMemoTopExtensions(d,c,rec,{ interactive: true })}
     <div class="section" data-blocked-memo="1">
       <h3>⛔ ${T('تم حجب مؤشرات الربحية والتحليلات','Profitability metrics and analyses are withheld')}</h3>
       <p>${T('لا تُعرض هنا أي نتائج (العائد، المضاعف، الحساسية، المعايير، السيناريوهات، المحسِّن) ولا يمكن تصديرها حتى تُصحَّح المدخلات الموضَّحة أعلاه. هذا الحجب لا يغيّر البيانات المحفوظة ولا يمنع الحفظ.','No results (returns, multiples, sensitivity, benchmarks, scenarios, optimizer) are shown here or can be exported until the inputs listed above are corrected. Withholding does not change saved data or block saving.')}</p>
@@ -2481,7 +2481,7 @@ function renderDetail(id){
   const vcls = _g?'verdict-bad':c.verdict==='good'?'verdict-good':c.verdict==='warn'?'verdict-warn':'verdict-bad';
   const vlbl = _g?blockedVerdictLabel(_g):c.verdict==='good'?'🟢 '+T('التوصية: قابلة للعرض على لجنة الاستثمار','Recommendation: Ready to present to the Investment Committee'):c.verdict==='warn'?'🟡 '+T('التوصية: تحت المراجعة — تحتاج تحسين مؤشرات محددة','Recommendation: Under review — specific metrics need improvement'):'🔴 '+T('التوصية: دون معايير القبول — تحتاج إعادة هيكلة','Recommendation: Below acceptance standards — needs restructuring');
 
-  return `${memoHeaderHtml(rec,d,ti,reportDates,vcls,vlbl)}${renderMemoTopExtensions(d,c,rec)}
+  return `${memoHeaderHtml(rec,d,ti,reportDates,vcls,vlbl)}${renderMemoTopExtensions(d,c,rec,{ interactive: true })}
 
     <div class="kpis">
       <div class="kpi"><div class="l">Equity IRR${c.holdStrategy==='perpetual_hold'?' ('+T('دفترية','Book')+' / Mark-to-Market)':''}</div><div class="v">${_g?blockedBadge(_g):fmtPct(c.equityIRR)}</div></div>

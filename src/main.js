@@ -287,4 +287,7 @@ import { registerInstitutionalInvestmentIntelligence } from './features/institut
 registerInstitutionalInvestmentIntelligence(core);
 
 /* ---------------- التهيئة ---------------- */
+import { registerProjectExecutionPilot } from './features/project-execution-pilot.js';
+registerProjectExecutionPilot(core);
+
 core.initDb();
