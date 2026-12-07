@@ -30,7 +30,7 @@ const put = (rel) => {
 ['a.json', 'b.txt', 'sub/c.json', 'sub/deep/d.json', '.hid/e.json',
  'node_modules/pkg/f.json', 'firebase-debug.log', '.firebase/cache.json'].forEach(put);
 
-const sorted = (list) => [...list].sort();
+const sorted = (list) => [...list].map((name) => name.split(String.fromCharCode(92)).join("/")).sort();
 const consumerGlob = (pkg) => {
   const dir = path.dirname(fs.realpathSync(path.join(nm, pkg, 'package.json')));
   const req = createRequire(path.join(dir, 'noop.js'));
