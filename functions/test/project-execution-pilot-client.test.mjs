@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'features', 'project-execution-pilot.js');
-const { draftFromData, payloadFromDraft, nextActivityId, timelineModel, renderTimeline } = await import(pathToFileURL(file).href);
+const { draftFromData, payloadFromDraft, nextActivityId, timelineModel, renderTimeline, varianceLabel, actualRows, actualPayload, historyLine } = await import(pathToFileURL(file).href);
 
 const T = (id, duration, after = [], extra = {}) => ({ id, name: 'نشاط ' + id, phase: 'مرحلة', kind: duration === 0 ? 'milestone' : 'task', duration, owner: null, after, ...extra });
 const spans = (items, startDate) => items.map(item => ({ id: item.id, start: item.start, end: item.end, startDate, endDate: startDate }));
@@ -70,6 +70,29 @@ assert.ok(all.includes('التقويم: الأحد–الخميس'));
 assert.ok(!JSON.stringify(html.children.map(child => child.tag)).includes('img'), 'no element was built from the name');
 assert.ok(texts(renderTimeline({ working: [], workingSchedule: [], baselines: [] })).join('').includes('لا توجد أنشطة'));
 assert.ok(texts(renderTimeline({ working: [T('A', 1)], workingSchedule: null, baselines: [] })).join('').includes('تعذّر رسم الجدول'));
+
+// Package 2: actuals helpers. Every number and reason comes from the server; nothing is computed here.
+assert.equal(varianceLabel({ value: 1, reason: null }), '1 يوم عمل تأخر');
+assert.equal(varianceLabel({ value: -2, reason: null }), '2 يوم عمل تبكير');
+assert.equal(varianceLabel({ value: 0, reason: null }), 'في الموعد');
+assert.ok(varianceLabel({ value: null, reason: 'BASELINE_UNDATED' }).includes('خط الأساس قديم بلا تقويم'));
+assert.ok(varianceLabel({ value: null, reason: 'BASELINE_PREDATES_ACTIVITY' }).includes('أُعيد استخدامه'));
+assert.ok(!/\d/.test(varianceLabel({ value: null, reason: 'BASELINE_UNDATED' })), 'no number is shown without a dated baseline');
+assert.equal(varianceLabel({ value: null, reason: 'NOT_RECORDED' }), '—');
+assert.equal(varianceLabel(undefined), '—');
+const withActuals = { working: [T('A', 3), T('M', 0, ['A'])], actuals: [{ activityId: 'A', version: 3, status: 'in_progress', actualStart: '2026-12-07', actualFinish: null }], variance: [{ activityId: 'A' }] };
+const rows = actualRows(withActuals);
+assert.deepEqual(rows.map(row => [row.task.id, row.actual?.version ?? null, !!row.variance]), [['A', 3, true], ['M', null, false]]);
+assert.deepEqual(actualPayload(rows[0], { status: 'completed', actualStart: '2026-12-07', actualFinish: '2026-12-10' }),
+  { activityId: 'A', expectedVersion: 3, status: 'completed', actualStart: '2026-12-07', actualFinish: '2026-12-10' });
+assert.deepEqual(actualPayload(rows[1], { status: 'completed', actualStart: '2026-12-09', actualFinish: '2026-12-10' }),
+  { activityId: 'M', expectedVersion: 0, status: 'completed', actualStart: null, actualFinish: '2026-12-10' }, 'a milestone never sends a start');
+assert.deepEqual(actualPayload(rows[0], { status: 'in_progress', actualStart: '2026-12-07', actualFinish: '2026-12-10' }),
+  { activityId: 'A', expectedVersion: 3, status: 'in_progress', actualStart: '2026-12-07', actualFinish: null }, 'an unfinished activity never sends a finish');
+assert.deepEqual(actualPayload(rows[0], { status: 'not_started', actualStart: '2026-12-07', actualFinish: '' }),
+  { activityId: 'A', expectedVersion: 3, status: 'not_started', actualStart: null, actualFinish: null });
+assert.ok(historyLine({ type: 'record', version: 2, before: { status: 'completed', actualStart: '2026-12-07', actualFinish: '2026-12-10' }, after: { status: 'in_progress', actualStart: '2026-12-07', actualFinish: null }, principal: 'm@example.com', at: '2026-12-30T09:00:00.000Z' }).includes('الإصدار 2'));
+assert.ok(historyLine({ type: 'retire', before: { status: 'completed', actualStart: null, actualFinish: '2026-12-10' }, after: null, principal: 'm@example.com', at: 'x' }).startsWith('حُذف النشاط'));
 
 // Source guard: no HTML string building from data.
 const source = readFileSync(file, 'utf8');

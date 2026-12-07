@@ -128,6 +128,58 @@ function computeSchedule(tasks, startDate = null) {
   });
 }
 
+// ---- Actual versus planned (package 2) ----
+const ANCHOR_MS = Date.UTC(2000, 0, 2); // a Sunday
+const RIYADH_OFFSET_MS = 3 * 3600000;   // Asia/Riyadh is UTC+3 all year
+
+const isWorkday = date => {
+  const time = parseStartDate(date);
+  return time !== null && new Date(time).getUTCDay() <= 4;
+};
+
+// Rank of a working day: consecutive working days differ by exactly 1 (Thursday -> Sunday is +1).
+// Integer arithmetic, O(1). Only defined for working days; returns null otherwise.
+function workdayRank(date) {
+  if (!isWorkday(date)) return null;
+  const days = Math.round((parseStartDate(date) - ANCHOR_MS) / DAY_MS);
+  return Math.floor(days / 7) * WORKING_POSITIONS + (days % 7);
+}
+
+// Signed working days from `planned` to `actual`. Positive = later. Null if either is not a working day.
+function workdayDiff(planned, actual) {
+  const a = workdayRank(planned);
+  const b = workdayRank(actual);
+  return a === null || b === null ? null : b - a;
+}
+
+// Today's date in Riyadh (YYYY-MM-DD) for an injected clock.
+const riyadhToday = now => isoDate(now.getTime() + RIYADH_OFFSET_MS);
+
+const ACTUAL_STATUSES = ['not_started', 'in_progress', 'completed'];
+
+// Variance of one recorded actual against one baseline schedule row. Each figure is
+// { value, reason }: value is a number of working days, or null with a reason code. Nothing is guessed.
+// `baselineFloor` is how many baselines existed when the id was last removed from the plan. A baseline numbered at or below
+// it was approved for an earlier activity that had the same id, so it is never a yardstick for the activity now using it.
+function varianceOf({ baseline, task, actual, baselineFloor = 0 }) {
+  const none = reason => ({ value: null, reason });
+  const blank = reason => ({ start: none(reason), finish: none(reason), duration: none(reason) });
+  if (!baseline) return blank('NO_BASELINE');
+  if (baseline.schemaVersion !== SCHEMA_VERSION || baseline.startDate === null || !Array.isArray(baseline.schedule)) return blank('BASELINE_UNDATED');
+  const row = baseline.schedule.find(item => item.id === task.id);
+  const plannedTask = baseline.tasks.find(item => item.id === task.id);
+  if (!row || !plannedTask) return blank('NOT_IN_BASELINE');
+  if (Number.isInteger(baseline.version) && baseline.version <= baselineFloor) return blank('BASELINE_PREDATES_ACTIVITY');
+  if (actual.kind !== task.kind || plannedTask.kind !== task.kind) return blank('KIND_CHANGED');
+  const milestone = task.kind === 'milestone';
+  const start = milestone ? none('NOT_RECORDED')
+    : actual.actualStart === null ? none('NOT_RECORDED') : { value: workdayDiff(row.startDate, actual.actualStart), reason: null };
+  const finish = actual.actualFinish === null ? none('NOT_RECORDED') : { value: workdayDiff(row.endDate, actual.actualFinish), reason: null };
+  const duration = milestone || actual.actualStart === null || actual.actualFinish === null ? none('NOT_RECORDED')
+    : { value: workdayRank(actual.actualFinish) - workdayRank(actual.actualStart) + 1 - plannedTask.duration, reason: null };
+  return { start, finish, duration };
+}
+
 // Read-side view of any stored task. Version 1 tasks (id, duration, after) are shown, never rewritten.
 function readTask(task) {
   if (task && (task.kind === 'task' || task.kind === 'milestone')) return task;
@@ -142,4 +194,5 @@ const ownersOf = tasks => [...new Set(tasks.map(task => task.owner).filter(Boole
 module.exports = {
   CALENDAR, SCHEMA_VERSION, MAX_TASKS, safeId, parseStartDate, workdayDate,
   normalizeTask, validateGraph, computeSchedule, readTask, ownersOf,
+  isWorkday, workdayRank, workdayDiff, riyadhToday, varianceOf, ACTUAL_STATUSES,
 };

@@ -52,6 +52,49 @@ export function timelineModel(data) {
   return { rows, legacyBaseline: !!latest && latest.startDate === null };
 }
 
+const STATUS_LABELS = { not_started: 'لم يبدأ', in_progress: 'قيد التنفيذ', completed: 'مكتمل' };
+const REASON_LABELS = {
+  BASELINE_UNDATED: 'خط الأساس قديم بلا تقويم، لا يُحسب انحراف',
+  NO_BASELINE: 'لا يوجد خط أساس معتمد',
+  NOT_IN_BASELINE: 'النشاط ليس في خط الأساس',
+  BASELINE_PREDATES_ACTIVITY: 'خط الأساس أقدم من هذا النشاط (رمز أُعيد استخدامه)، لا يُحسب انحراف',
+  KIND_CHANGED: 'تغيّر نوع النشاط بعد التسجيل',
+  NOT_RECORDED: '—',
+};
+
+// One figure from the server: { value, reason }. Positive = later than the baseline, in working days.
+export function varianceLabel(figure) {
+  if (!figure || figure.value === null || figure.value === undefined) return REASON_LABELS[figure?.reason] ?? '—';
+  if (figure.value === 0) return 'في الموعد';
+  return Math.abs(figure.value) + ' يوم عمل ' + (figure.value > 0 ? 'تأخر' : 'تبكير');
+}
+
+// Rows of the actuals table: one per planned activity, with its stored actual and variance (all from the server).
+export function actualRows(data) {
+  return data.working.map(task => {
+    const actual = data.actuals?.find(item => item.activityId === task.id) ?? null;
+    const variance = data.variance?.find(item => item.activityId === task.id) ?? null;
+    return { task, actual, variance };
+  });
+}
+
+export function actualPayload(row, form) {
+  const milestone = row.task.kind === 'milestone';
+  return {
+    activityId: row.task.id,
+    expectedVersion: row.actual?.version ?? 0,
+    status: form.status,
+    actualStart: milestone || form.status === 'not_started' ? null : (form.actualStart || null),
+    actualFinish: form.status === 'completed' ? (form.actualFinish || null) : null,
+  };
+}
+
+export function historyLine(event) {
+  const label = state => (state ? STATUS_LABELS[state.status] + (state.actualStart ? ' ' + state.actualStart : '') + (state.actualFinish ? ' ← ' + state.actualFinish : '') : '—');
+  return (event.type === 'retire' ? 'حُذف النشاط · ' + label(event.before) : 'الإصدار ' + event.version + ' · ' + label(event.before) + ' ⟵ ' + label(event.after)) +
+    ' · ' + event.principal + ' · ' + event.at;
+}
+
 function spanText(label, span) {
   if (!span) return label + ': -';
   const days = 'يوم ' + span.start + (span.end === span.start ? '' : ' إلى ' + span.end);
@@ -99,7 +142,59 @@ export function renderTimeline(data) {
   return section;
 }
 
+// core.render() rebuilds the whole #app markup on every snapshot (presence beat every 25 s, colleagues' edits, ...). That detaches the plan
+// panel from the page and drops the unsaved draft and the caret. The panel node, with its listeners and typed values, outlives the
+// render, so after each render the same node is put back into the new slot. State is kept for ONE opportunity: the one whose
+// panel was opened. Another opportunity, sign-out or user switch forgets it, so no draft ever follows the person elsewhere.
+const live = { projectId: null, panel: null, focus: null, composing: false };
+const listened = new WeakSet();
+
+function forgetPanel() {
+  live.projectId = live.panel = live.focus = null;
+  live.composing = false;
+}
+
+function watchPanel(panel) {
+  if (listened.has(panel)) return;
+  listened.add(panel);
+  panel.addEventListener('compositionstart', () => { live.composing = true; });
+  panel.addEventListener('compositionend', () => { live.composing = false; });
+  panel.addEventListener('focusout', event => { if (!event.relatedTarget) return; live.composing = false; });
+}
+
+// Called right before every render: remembers which field of the panel has the caret.
+function rememberFocus() {
+  const field = document.activeElement;
+  live.focus = null;
+  if (!live.panel || field === live.panel || !live.panel.contains(field)) return;
+  let start = null; let end = null; let direction = 'none';
+  try { start = field.selectionStart; end = field.selectionEnd; direction = field.selectionDirection ?? 'none'; } catch { /* date, number, email */ }
+  live.focus = { field, start, end, direction };
+}
+
+// Called right after every render.
+function restorePanel(core) {
+  if (!live.panel) return;
+  if (core.openDetailId !== live.projectId) { forgetPanel(); return; }
+  const slot = document.querySelector('#app [data-project-execution-body]');
+  if (!slot) { forgetPanel(); return; }
+  if (slot !== live.panel) slot.replaceWith(live.panel);
+  const focus = live.focus;
+  live.focus = null;
+  if (!focus || !live.panel.contains(focus.field)) return;
+  focus.field.focus({ preventScroll: true });
+  if (focus.start === null) return;
+  try { focus.field.setSelectionRange(focus.start, focus.end, focus.direction); } catch { /* type without selection */ }
+}
+
 export function registerProjectExecutionPilot(core) {
+  // Same contract as the fund valuation panel: a render is held only while an IME composition is open inside the panel.
+  if (typeof core.registerRenderGate === 'function') {
+    core.registerRenderGate(() => { rememberFocus(); return live.composing && live.panel?.isConnected === true; });
+  }
+  if (typeof core.registerRenderEnd === 'function') core.registerRenderEnd(() => restorePanel(core));
+  if (typeof core.registerSessionTeardown === 'function') core.registerSessionTeardown(forgetPanel);
+
   core.registerMemoTopSection((_data, _computed, record, context) => {
     try {
       if (firebase.app().options.projectId !== pilotProject || !context?.interactive || !record?.id || record.id !== core.openDetailId) return '';
@@ -115,6 +210,9 @@ export function registerProjectExecutionPilot(core) {
     if (action !== 'project-execution-load') return false;
     const panel = button.parentElement.querySelector('[data-project-execution-body]');
     const projectId = core.openDetailId;
+    live.projectId = projectId;
+    live.panel = panel;
+    watchPanel(panel);
     const app = firebase.app();
     const functions = app.options.projectId === 'real-estate-ledger-staging'
       ? app.functions('me-central1')
@@ -133,12 +231,14 @@ async function openProjectEditor({ panel, projectId, call }) {
   panel.replaceChildren(status, form);
   let revision;
   let pending;
+  let current; // { draft, saved } of the plan table, kept so recording an actual never discards plan edits
 
   // `carried` keeps unsaved edits when rows are added or removed; `data` is always the last server read.
   function paint(data, carried) {
     revision = data.revision;
     const draft = carried?.draft ?? draftFromData(data);
     const saved = carried?.saved ?? JSON.stringify(payloadFromDraft(draftFromData(data)));
+    current = { draft, saved };
     const dirty = () => JSON.stringify(payloadFromDraft(draft)) !== saved;
     form.replaceChildren();
     form.append(element('p', 'إصدار الخطة: ' + revision + ' · نسخ خط الأساس: ' + data.baselines.length));
@@ -224,6 +324,7 @@ async function openProjectEditor({ panel, projectId, call }) {
     };
     form.append(add);
     form.append(renderTimeline(data));
+    form.append(renderActuals(data));
     const save = element('button', 'حفظ التوقع');
     const approve = element('button', 'اعتماد الخط المحفوظ');
     const reload = element('button', 'إعادة قراءة الخطة');
@@ -244,6 +345,100 @@ async function openProjectEditor({ panel, projectId, call }) {
     };
   }
 
+  function renderActuals(data) {
+    const section = element('section');
+    section.append(element('h4', 'الفعلي مقابل المخطط'));
+    section.append(element('p', 'الانحراف بأيام العمل (الأحد–الخميس) مقابل أحدث خط أساس معتمد. العمل في الجمعة والسبت غير مدعوم بعد.'));
+    if (data.schemaVersion < 2) {
+      section.append(element('p', 'لا يُسجَّل الفعلي قبل ترقية الخطة إلى الصيغة 2.'));
+      return section;
+    }
+    const canRecord = data.viewer?.canRecordActual === true;
+    const table = element('table');
+    const head = element('tr');
+    for (const label of ['النشاط', 'الحالة', 'البداية الفعلية', 'النهاية الفعلية', 'انحراف البداية', 'انحراف النهاية', 'انحراف المدة', 'آخر تحديث', '']) {
+      const cell = element('th', label);
+      cell.scope = 'col';
+      head.append(cell);
+    }
+    table.createTHead().append(head);
+    const body = table.createTBody();
+    const logBox = element('div');
+    logBox.setAttribute('aria-live', 'polite');
+    for (const row of actualRows(data)) {
+      const tr = body.insertRow();
+      tr.insertCell().textContent = row.task.name + (row.task.kind === 'milestone' ? ' ◆' : '') + ' (' + row.task.id + ')';
+      const milestone = row.task.kind === 'milestone';
+      const status = element('select');
+      for (const value of milestone ? ['not_started', 'completed'] : ['not_started', 'in_progress', 'completed']) {
+        const option = element('option', STATUS_LABELS[value]);
+        option.value = value;
+        status.append(option);
+      }
+      status.value = row.actual?.status ?? 'not_started';
+      status.setAttribute('aria-label', 'حالة ' + row.task.id);
+      const start = element('input');
+      start.type = 'date';
+      start.value = row.actual?.actualStart ?? '';
+      start.disabled = milestone || !canRecord;
+      start.setAttribute('aria-label', 'بداية فعلية ' + row.task.id);
+      const finish = element('input');
+      finish.type = 'date';
+      finish.value = row.actual?.actualFinish ?? '';
+      finish.disabled = !canRecord;
+      finish.setAttribute('aria-label', 'نهاية فعلية ' + row.task.id);
+      status.disabled = !canRecord;
+      for (const control of [status, start, finish]) tr.insertCell().append(control);
+      for (const key of ['start', 'finish', 'duration']) tr.insertCell().textContent = row.variance ? varianceLabel(row.variance[key]) : '—';
+      tr.insertCell().textContent = row.actual ? row.actual.updatedBy + ' · ' + row.actual.updatedAt : '—';
+      const actions = tr.insertCell();
+      if (canRecord) {
+        const save = element('button', 'تسجيل');
+        save.type = 'button';
+        save.onclick = () => void recordActual(actualPayload(row, { status: status.value, actualStart: start.value, actualFinish: finish.value }));
+        actions.append(save);
+      }
+      const history = element('button', 'السجل');
+      history.type = 'button';
+      history.onclick = () => void showHistory(row.task.id, logBox);
+      actions.append(history);
+    }
+    section.append(table, logBox);
+    return section;
+  }
+
+  async function showHistory(activityId, box) {
+    try {
+      const { events } = (await call({ action: 'actualHistory', projectId, activityId })).data;
+      const list = element('ul');
+      for (const event of events) list.append(element('li', historyLine(event)));
+      box.replaceChildren(element('strong', 'سجل ' + activityId), events.length ? list : element('p', 'لا توجد تعديلات.'));
+    } catch (error) { fail(error); }
+  }
+
+  // Recording touches only the actual; the plan table and its unsaved edits are kept as they are.
+  async function recordActual(payload) {
+    const fingerprint = JSON.stringify(payload);
+    if (pending && pending.fingerprint !== fingerprint) {
+      status.textContent = 'تحقق من نتيجة الطلب السابق بإعادة قراءة الخطة قبل إرسال تعديل مختلف.';
+      return;
+    }
+    pending ??= { fingerprint, requestId: crypto.randomUUID() };
+    for (const control of form.elements) control.disabled = true;
+    try {
+      await call({ action: 'recordActual', projectId, ...payload, requestId: pending.requestId });
+      paint((await call({ action: 'read', projectId })).data, current);
+      pending = null;
+      status.textContent = 'سُجّل الفعلي.';
+    } catch (error) {
+      const code = String(error?.code || '').replace(/^functions\//, '');
+      if (['invalid-argument', 'permission-denied', 'not-found', 'aborted', 'already-exists', 'failed-precondition', 'resource-exhausted'].includes(code)) pending = null;
+      fail(error);
+    } finally {
+      for (const control of form.elements) control.disabled = false;
+    }
+  }
+
   function fail(error) {
     const reason = error?.message;
     const messages = {
@@ -255,6 +450,12 @@ async function openProjectEditor({ panel, projectId, call }) {
       INVALID_PLAN: 'راجع الأنشطة: الاسم والمرحلة مطلوبان، والمعلم بمدة صفر والنشاط بمدة يوم فأكثر، ولا تبعية دائرية ولا سابق مفقود.',
       INVALID_START_DATE: 'تاريخ بداية المشروع غير صالح.',
       OWNER_NOT_ELIGIBLE: 'أحد المالكين ليس عضوًا فعّالًا في الفريق. اختر مالكًا آخر.',
+      ACTUAL_DATE_NOT_WORKDAY: 'التاريخ يوم إجازة (الجمعة أو السبت). العمل في الإجازة غير مدعوم بعد في التجربة.',
+      ACTUAL_DATE_IN_FUTURE: 'لا يُسجَّل تاريخ بعد اليوم.',
+      INVALID_ACTUAL: 'بيانات الفعلي غير متسقة: البداية للجاري والمكتمل، والنهاية للمكتمل بعد البداية، والمعلم بلا بداية ولا «قيد التنفيذ».',
+      ACTUAL_VERSION_CONFLICT: 'سُجّل فعلي هذا النشاط من مكان آخر. أعد قراءة الخطة ثم كرر التسجيل.',
+      ACTUAL_VERSION_LIMIT: 'بلغ هذا النشاط الحد الأقصى لتعديلات الفعلي.',
+      ACTIVITY_NOT_FOUND: 'النشاط لم يعد في الخطة.',
       OWNER_REQUIRED: 'لا يُعتمد خط الأساس قبل تعيين مالك لكل نشاط ومعلم.',
       APPROVER_OWNS_ACTIVITY: 'المعتمد مالك لأحد الأنشطة. غيّر المالك قبل الاعتماد حفاظًا على استقلال الاعتماد.',
       PLAN_NOT_UPGRADED: 'الخطة قديمة. أكمل التاريخ والمراحل ثم احفظ قبل الاعتماد.',
