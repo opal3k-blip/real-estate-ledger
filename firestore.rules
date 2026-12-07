@@ -617,6 +617,12 @@ service cloud.firestore {
       allow read: if canReadFundValuations();
       allow create, update, delete: if false;
     }
+    // Project execution, audit and replay records are served only by the trusted pilot callable.
+    match /projectExecutionPilots/{id} {
+      allow read, write: if false;
+      match /{sub=**} { allow read, write: if false; }
+    }
+
     // Request-replay bookkeeping (requestId -> stored result): internal, closed to every role including admin.
     match /fundValuationRequests/{id} {
       allow read, write: if false;
