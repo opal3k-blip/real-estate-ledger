@@ -48,7 +48,7 @@ async function run() {
     await assert.rejects(call(manager, { action: 'read' }, false), /Verified email/);
     await assert.rejects(call(reader, { action: 'read' }), /NOT_AUTHORIZED/);
     assert.equal((await call(manager, { action: 'read' })).revision, 0);
-    const save = { action: 'save', requestId: 's1', expectedRevision: 0, tasks: [{ id: 'P1', duration: 3, after: [] }] };
+    const save = { action: 'save', requestId: 's1', expectedRevision: 0, startDate: '2026-12-07', tasks: [{ id: 'P1', name: 'تجهيز الموقع', phase: 'إعداد', kind: 'task', duration: 3, owner: manager, after: [] }] };
     const repeats = await Promise.all([call(manager, save), call(manager, save)]);
     assert.deepEqual(repeats.map(item => item.replayed).sort(), [false, true]);
     const race = await Promise.allSettled(['s2', 's3'].map(requestId => call(manager, { ...save, requestId, expectedRevision: 1 })));

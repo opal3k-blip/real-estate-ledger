@@ -13,7 +13,7 @@ const env = { ...process.env };
 const rulesTesting = path.join(__dirname, '..', '..', 'tests', 'rules', 'node_modules', '@firebase', 'rules-unit-testing');
 if (!env.OPAL_PILOT_RULES_TESTING && fs.existsSync(rulesTesting)) env.OPAL_PILOT_RULES_TESTING = rulesTesting;
 
-for (const file of ['project-execution-pilot.emulator.test.cjs', 'project-execution-pilot.cases.emulator.test.cjs']) {
+for (const file of ['project-execution-pilot.emulator.test.cjs', 'project-execution-pilot.cases.emulator.test.cjs', 'project-execution-pilot.package1.emulator.test.cjs']) {
   const result = spawnSync(process.execPath, [path.join(__dirname, file)], { env, stdio: 'inherit' });
   if (result.status !== 0) { console.error('FAILED: ' + file); process.exit(result.status || 1); }
 }

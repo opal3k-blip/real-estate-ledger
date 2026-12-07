@@ -1,5 +1,6 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const schedule = require('./project-execution-schedule.cjs');
 
 function requireCondition(condition, code) {
   if (!condition) throw new Error(code);
@@ -9,37 +10,24 @@ function requireRevision(state, expectedRevision) {
   requireCondition(state.revision === expectedRevision, 'REVISION_CONFLICT');
 }
 
-function saveWorkingPlan(state, actor, expectedRevision, tasks) {
+function saveWorkingPlan(state, actor, expectedRevision, plan) {
   requireCondition(actor.active && actor.id === state.managerId, 'NOT_PROJECT_MANAGER');
   requireRevision(state, expectedRevision);
-  requireCondition(validatePlan(tasks), 'INVALID_PLAN');
-  return { ...state, working: structuredClone(tasks), revision: state.revision + 1 };
+  requireCondition(schedule.parseStartDate(plan.startDate) !== null, 'INVALID_START_DATE');
+  requireCondition(validatePlan(plan.tasks), 'INVALID_PLAN');
+  return {
+    ...state, working: structuredClone(plan.tasks), startDate: plan.startDate,
+    calendar: schedule.CALENDAR, schemaVersion: schedule.SCHEMA_VERSION, revision: state.revision + 1,
+  };
 }
 
+// Version 2 task shape plus graph rules. Version 1 tasks never pass (they have no kind).
 function validatePlan(tasks) {
-  if (!Array.isArray(tasks) || !tasks.length) return false;
-  const byId = new Map();
-  for (const task of tasks) {
-    if (!task || typeof task.id !== 'string' || !task.id ||
-        !Number.isInteger(task.duration) || task.duration < 0 ||
-        !Array.isArray(task.after) || byId.has(task.id)) return false;
-    byId.set(task.id, task);
-  }
-  const visited = new Set();
-  const active = new Set();
-  function visit(id) {
-    if (visited.has(id)) return true;
-    if (!byId.has(id) || active.has(id)) return false;
-    active.add(id);
-    if (!byId.get(id).after.every(visit)) return false;
-    active.delete(id);
-    visited.add(id);
-    return true;
-  }
-  return tasks.every(({ id }) => visit(id));
+  return Array.isArray(tasks) && tasks.every(task => schedule.normalizeTask(task) !== null) &&
+    schedule.validateGraph(tasks);
 }
 
-function approveBaseline(state, actor, expectedRevision, decision, serverNow) {
+function approveBaseline(state, actor, expectedRevision, decision, serverNow, ownersEligible = true) {
   requireCondition(actor.active && actor.id === state.approverId &&
     actor.id !== state.managerId, 'NOT_INDEPENDENT_APPROVER');
   requireRevision(state, expectedRevision);
@@ -51,24 +39,57 @@ function approveBaseline(state, actor, expectedRevision, decision, serverNow) {
     decision.conditions.every(condition => condition?.status === 'met')
   );
   requireCondition(eligible, 'DECISION_CONDITIONS_OPEN');
-  requireCondition(validatePlan(state.working), 'INVALID_PLAN');
+  requireCondition(state.schemaVersion === schedule.SCHEMA_VERSION &&
+    schedule.parseStartDate(state.startDate) !== null && validatePlan(state.working), 'PLAN_NOT_UPGRADED');
+  // A frozen baseline names who is responsible, and never one of its own approver's activities.
+  requireCondition(state.working.every(task => task.owner), 'OWNER_REQUIRED');
+  requireCondition(state.working.every(task => task.owner !== actor.id), 'APPROVER_OWNS_ACTIVITY');
+  requireCondition(ownersEligible, 'OWNER_NOT_ELIGIBLE');
   const baseline = {
     version: state.baselines.length + 1,
     decisionId: decision.id,
     approvedBy: actor.id,
     approvedAt: serverNow().toISOString(),
+    schemaVersion: schedule.SCHEMA_VERSION,
+    startDate: state.startDate,
+    calendar: state.calendar,
     tasks: structuredClone(state.working),
   };
   return { ...state, baselines: [...state.baselines, baseline], revision: state.revision + 1 };
 }
 
-const safeId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
+const { safeId } = schedule;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const collection = 'projectExecutionPilots';
 
 // The caller must supply an authenticated principal from the callable context.
 // resolveActor must check live membership and project assignment through tx reads.
-function createProjectExecutionAdapter({ db, resolveActor, now = () => new Date() }) {
+// Read view. Stored data is never rewritten by a read. Version 1 data is shown through readTask.
+function viewOf(startDate, tasks) {
+  const view = tasks.map(schedule.readTask);
+  return { tasks: view, schedule: schedule.computeSchedule(view, startDate) };
+}
+
+function readView(state) {
+  const working = viewOf(state.startDate ?? null, state.working);
+  return {
+    revision: state.revision,
+    schemaVersion: state.schemaVersion ?? 1,
+    startDate: state.startDate ?? null,
+    calendar: state.calendar ?? null,
+    working: working.tasks,
+    workingSchedule: working.schedule,
+    baselines: state.baselines.map(baseline => {
+      const view = viewOf(baseline.startDate ?? null, baseline.tasks);
+      return {
+        ...baseline, schemaVersion: baseline.schemaVersion ?? 1, startDate: baseline.startDate ?? null,
+        calendar: baseline.calendar ?? null, tasks: view.tasks, schedule: view.schedule,
+      };
+    }),
+  };
+}
+
+function createProjectExecutionAdapter({ db, resolveActor, membershipProblem, now = () => new Date() }) {
   return async function execute(principal, request) {
     requireCondition(typeof principal === 'string' && !!principal, 'UNAUTHENTICATED');
     requireCondition(request && safeId(request.projectId) && (request.action === 'read' || safeId(request.requestId)), 'INVALID_ID');
@@ -77,13 +98,15 @@ function createProjectExecutionAdapter({ db, resolveActor, now = () => new Date(
     requireCondition(action === 'read' || (Number.isSafeInteger(expectedRevision) && expectedRevision >= 0), 'INVALID_REVISION');
 
     let tasks;
+    let startDate;
     if (action === 'save') {
-      requireCondition(Array.isArray(request.tasks) && request.tasks.length <= 50, 'INVALID_PLAN');
+      requireCondition(schedule.parseStartDate(request.startDate) !== null, 'INVALID_START_DATE');
+      startDate = request.startDate;
+      requireCondition(Array.isArray(request.tasks) && request.tasks.length <= schedule.MAX_TASKS, 'INVALID_PLAN');
       tasks = request.tasks.map(task => {
-        requireCondition(task && safeId(task.id) && Array.isArray(task.after) &&
-          task.after.every(safeId) && task.after.length <= 12 &&
-          Number.isInteger(task.duration) && task.duration >= 0 && task.duration <= 3650, 'INVALID_PLAN');
-        return { id: task.id, duration: task.duration, after: [...new Set(task.after)].sort() };
+        const normalized = schedule.normalizeTask(task);
+        requireCondition(normalized !== null, 'INVALID_PLAN');
+        return normalized;
       });
       requireCondition(validatePlan(tasks), 'INVALID_PLAN');
     }
@@ -92,7 +115,7 @@ function createProjectExecutionAdapter({ db, resolveActor, now = () => new Date(
     const key = action === 'read' ? null : digest([principal, requestId]);
     const receipt = key && parent.collection('operationReceipts').doc(key);
     const audit = key && parent.collection('auditEvents').doc(key);
-    const fingerprint = digest([action, expectedRevision, tasks ?? null]);
+    const fingerprint = digest([action, expectedRevision, startDate ?? null, tasks ?? null]);
 
     return db.runTransaction(async tx => {
       const state = (await tx.get(parent)).data();
@@ -101,7 +124,7 @@ function createProjectExecutionAdapter({ db, resolveActor, now = () => new Date(
       const assigned = [state.managerId, state.approverId].includes(principal);
       if (action === 'read') {
         requireCondition(actor?.active && actor.id === principal && assigned, 'NOT_AUTHORIZED');
-        return { revision: state.revision, working: state.working, baselines: state.baselines };
+        return readView(state);
       }
       requireCondition(actor?.active && actor.id === principal && (
         action === 'save'
@@ -115,23 +138,35 @@ function createProjectExecutionAdapter({ db, resolveActor, now = () => new Date(
         return { ...prior.result, replayed: true };
       }
 
+      // Owners must be active members. Checked in this transaction, after the revision check.
+      const ownersEligible = async plan => {
+        const owners = schedule.ownersOf(plan);
+        if (!owners.length) return true;
+        const snaps = await tx.getAll(...owners.map(email => db.collection('team_members').doc(email)));
+        return snaps.every(snap => !membershipProblem(snap));
+      };
+
       let next;
       if (action === 'save') {
-        next = saveWorkingPlan(state, actor, expectedRevision, tasks);
+        requireRevision(state, expectedRevision);
+        requireCondition(await ownersEligible(tasks), 'OWNER_NOT_ELIGIBLE');
+        next = saveWorkingPlan(state, actor, expectedRevision, { startDate, tasks });
       } else {
         requireCondition(state.baselines.length < 10, 'PILOT_BASELINE_LIMIT');
         const opportunity = (await tx.get(db.collection('opportunities').doc(state.opportunityId))).data();
         const latest = Array.isArray(opportunity?.ic?.decisions) ? opportunity.ic.decisions.at(-1) : null;
         requireCondition(latest && safeId(latest.decisionId), 'DECISION_NOT_ELIGIBLE');
+        const upgraded = state.schemaVersion === schedule.SCHEMA_VERSION && validatePlan(state.working);
         next = approveBaseline(state, actor, expectedRevision, {
           id: latest.decisionId,
           opportunityId: state.opportunityId,
           type: latest.decision,
           conditions: latest.conditions,
-        }, now);
+        }, now, upgraded ? await ownersEligible(state.working) : true);
       }
 
       const changes = { working: next.working, baselines: next.baselines, revision: next.revision };
+      if (action === 'save') Object.assign(changes, { startDate: next.startDate, calendar: next.calendar, schemaVersion: next.schemaVersion });
       requireCondition(Buffer.byteLength(JSON.stringify(changes)) <= 600000, 'PILOT_DOCUMENT_LIMIT');
       const result = { revision: next.revision, baselineCount: next.baselines.length };
       tx.update(parent, changes);
@@ -144,7 +179,8 @@ function createProjectExecutionAdapter({ db, resolveActor, now = () => new Date(
 
 
 const errorCodes = {
-  INVALID_ID: 'invalid-argument', INVALID_REVISION: 'invalid-argument',
+  INVALID_ID: 'invalid-argument', INVALID_REVISION: 'invalid-argument', INVALID_START_DATE: 'invalid-argument',
+  OWNER_NOT_ELIGIBLE: 'failed-precondition', OWNER_REQUIRED: 'failed-precondition', APPROVER_OWNS_ACTIVITY: 'failed-precondition', PLAN_NOT_UPGRADED: 'failed-precondition',
   UNKNOWN_ACTION: 'invalid-argument', INVALID_PLAN: 'invalid-argument',
   NOT_AUTHORIZED: 'permission-denied', NOT_PROJECT_MANAGER: 'permission-denied',
   NOT_INDEPENDENT_APPROVER: 'permission-denied', PROJECT_NOT_FOUND: 'not-found',
@@ -177,6 +213,7 @@ module.exports = function makeProjectExecutionPilot({ db, HttpsError, requireEma
   const enabled = pilotAllowed(projectId, emulatorHost);
   const execute = createProjectExecutionAdapter({
     db,
+    membershipProblem,
     async resolveActor(tx, { principal }) {
       const member = await tx.get(db.collection('team_members').doc(principal));
       return membershipProblem(member) ? null : { active: true, id: principal };
