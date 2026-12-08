@@ -153,3 +153,58 @@ for (let round = 0; round < 300; round++) {
 assert.deepEqual(s.ownersOf([task('A', 1, [], { owner: 'b@x.com' }), task('B', 1, [], { owner: 'a@x.com' }), task('C', 1, [], { owner: 'b@x.com' }), task('D', 1)]), ['a@x.com', 'b@x.com']);
 
 console.log('PASS: project execution schedule (calendar, milestones, slip, cycles, shape rules, legacy reading, seed ' + 20261207 + ')');
+
+// ---- Package 2: working-day rank, variance, Riyadh clock ----
+{
+  const diff = (a, b) => s.workdayDiff(a, b);
+  assert.equal(diff('2026-12-09', '2026-12-10'), 1);
+  assert.equal(diff('2026-12-10', '2026-12-13'), 1, 'Thursday -> Sunday is one working day, not three');
+  assert.equal(diff('2026-12-10', '2026-12-20'), 6);
+  assert.equal(diff('2026-12-15', '2026-12-14'), -1);
+  assert.equal(diff('2026-12-13', '2026-12-10'), -1);
+  assert.equal(diff('2026-12-07', '2026-12-07'), 0);
+  assert.equal(diff('2026-12-11', '2026-12-13'), null, 'Friday has no rank');
+  assert.equal(diff('2026-12-12', '2026-12-13'), null);
+  assert.equal(s.isWorkday('2026-12-11'), false);
+  assert.equal(s.isWorkday('2026-12-13'), true);
+  // Rank agrees with the day-by-day reference and with workdayDate indices over 400 working days from every weekday.
+  for (let offset = 0; offset < 7; offset++) {
+    const start = new Date(Date.UTC(2026, 11, 6) + offset * DAY).toISOString().slice(0, 10);
+    for (let i = 0; i < 400; i += 3) for (let j = 0; j < 400; j += 11) {
+      assert.equal(diff(s.workdayDate(start, i), s.workdayDate(start, j)), j - i);
+    }
+  }
+  // Riyadh is UTC+3 with no daylight saving.
+  assert.equal(s.riyadhToday(new Date('2026-12-07T10:46:00Z')), '2026-12-07');
+  assert.equal(s.riyadhToday(new Date('2026-12-07T20:59:59Z')), '2026-12-07');
+  assert.equal(s.riyadhToday(new Date('2026-12-07T21:00:00Z')), '2026-12-08');
+
+  const base = { version: 1, schemaVersion: 2, startDate: '2026-12-07', tasks: plan, schedule: s.computeSchedule(plan, '2026-12-07') };
+  const done = (kind, actualStart, actualFinish) => ({ kind, status: 'completed', actualStart, actualFinish });
+  const v = (baseline, taskId, actual) => s.varianceOf({ baseline, task: plan.find(item => item.id === taskId), actual });
+  let r = v(base, 'A', done('task', '2026-12-07', '2026-12-10'));
+  assert.deepEqual([r.start.value, r.finish.value, r.duration.value], [0, 1, 1]);
+  r = v(base, 'B', done('task', '2026-12-10', '2026-12-14'));
+  assert.deepEqual([r.start.value, r.finish.value, r.duration.value], [0, 1, 1]);
+  r = v(base, 'C', done('task', '2026-12-14', '2026-12-14'));
+  assert.deepEqual([r.start.value, r.finish.value, r.duration.value], [0, -1, -1]);
+  r = v(base, 'M', done('milestone', null, '2026-12-14'));
+  assert.deepEqual([r.start.value, r.start.reason, r.finish.value, r.duration.reason], [null, 'NOT_RECORDED', 1, 'NOT_RECORDED']);
+  // In progress: start variance only.
+  r = v(base, 'A', { kind: 'task', status: 'in_progress', actualStart: '2026-12-08', actualFinish: null });
+  assert.deepEqual([r.start.value, r.finish.reason, r.duration.reason], [1, 'NOT_RECORDED', 'NOT_RECORDED']);
+  // Nothing is guessed when the reference is missing, undated, or a different kind.
+  const reasons = baseline => ['start', 'finish', 'duration'].map(k => v(baseline, 'A', done('task', '2026-12-07', '2026-12-09'))[k]);
+  assert.deepEqual(reasons(null), Array(3).fill({ value: null, reason: 'NO_BASELINE' }));
+  assert.deepEqual(reasons({ version: 1, schemaVersion: 1, startDate: null, tasks: plan, schedule: s.computeSchedule(plan, null) }), Array(3).fill({ value: null, reason: 'BASELINE_UNDATED' }));
+  assert.deepEqual(reasons({ ...base, tasks: plan.filter(item => item.id !== 'A'), schedule: base.schedule.filter(item => item.id !== 'A') }), Array(3).fill({ value: null, reason: 'NOT_IN_BASELINE' }));
+  assert.deepEqual(reasons(base).map(item => item.reason), [null, null, null]);
+  assert.equal(v(base, 'A', done('milestone', null, '2026-12-09')).finish.reason, 'KIND_CHANGED');
+  // Baseline numbered at or below the floor belongs to an earlier activity with the same id: no number, whatever the dates.
+  const floored = floor => s.varianceOf({ baseline: base, task: plan.find(item => item.id === 'A'), actual: done('task', '2026-12-07', '2026-12-09'), baselineFloor: floor });
+  assert.deepEqual(floored(1), { start: { value: null, reason: 'BASELINE_PREDATES_ACTIVITY' }, finish: { value: null, reason: 'BASELINE_PREDATES_ACTIVITY' }, duration: { value: null, reason: 'BASELINE_PREDATES_ACTIVITY' } });
+  assert.equal(floored(2).finish.reason, 'BASELINE_PREDATES_ACTIVITY');
+  assert.equal(floored(0).finish.reason, null);
+  assert.equal(s.varianceOf({ baseline: { ...base, version: 2 }, task: plan.find(item => item.id === 'A'), actual: done('task', '2026-12-07', '2026-12-09'), baselineFloor: 1 }).finish.reason, null, 'a later baseline is a valid yardstick');
+}
+console.log('PASS: project execution schedule package 2 (rank, variance, reasons, Riyadh date)');

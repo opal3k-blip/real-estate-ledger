@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TESTS = ['b1-editor-real', 'b3b-reviewer-real', 'b4c-eligibility-real', 'b2-2c-kit-smoke', 'b2-3c-kit-smoke', 'b2-4c-kit-smoke', 'core-gate-real', 'r1c3-net-xirr-real'];
+const TESTS = ['b1-editor-real', 'b3b-reviewer-real', 'b4c-eligibility-real', 'b2-2c-kit-smoke', 'b2-3c-kit-smoke', 'b2-4c-kit-smoke', 'core-gate-real', 'r1c3-net-xirr-real', 'pilot-panel-presence-real'];
 const local = path.join(ROOT, 'tests/browser/node_modules/playwright');
 const pw = process.env.PLAYWRIGHT_MODULE || (fs.existsSync(local) ? local : null);
 if (!pw) { console.error('Playwright not found: run `npm ci --prefix tests/browser` and `npx --prefix tests/browser playwright install --with-deps chromium` (or set PLAYWRIGHT_MODULE).'); process.exit(2); }
