@@ -358,6 +358,11 @@ module.exports = function makeContributionApprovals(env) {
       if (prior.exists) { if ((prior.data() || {}).fingerprint !== fingerprint) throw bad('already-exists', 'requestId was already used with a different payload.'); replay = true; return; }
       const a = await gateInKindTx(tx, { email, approvalRef: d.approvalRef, commitmentId: d.commitmentId, commitment: c, amount: amountMinor / 100 });
       const g = a._gate; info = { remainingCommitmentMinor: g.remainingCommitmentMinor, remainingCapMinor: g.remainingCapMinor };
+      // D7 policy exception E1 (documented, pinned by functions/test/in-kind-approval-chain.emulator.test.js): an in-kind payment is created
+      // already 'paid' in ONE server transaction, under an approvalRef whose approval chain (IH, FC, LG) completed earlier. It never passes through
+      // the cash lifecycle pending -> approved -> paid, so approvedBy/approvedAt below record the POSTING actor and creation time, NOT the
+      // approval-chain approvers (those are in approvalAudit). The "pending carries no stamp / only transitionLedgerRecord stamps" rule is a
+      // CASH-call rule; clients cannot create this shape directly (firestore.rules isUnlinkedCashCall).
       tx.create(callRef, { approvalRef: d.approvalRef, assetId: c.inKindAssetId, inKindAssetId: c.inKindAssetId, fingerprint, fundId: c.fundId, investorId: c.investorId, callNumber: g.paidCount + 1, callDate: new Date().toISOString().slice(0, 10), amount: amountMinor / 100, status: 'paid',
         notes: 'In-kind payment under approved cap', linkedCommitmentId: d.commitmentId, reversalOfId: null, approvedBy: email, approvedAt: new Date().toISOString(), createdBy: email, createdAt: FieldValue.serverTimestamp() });
       auditTx(tx, { action: 'inkind_payment_posted', actor: email, approvalId: d.approvalRef, fundId: c.fundId, investorId: c.investorId, assetId: c.inKindAssetId, version: a.approvalVersion, termsHash: a.termsHash, detail: { commitmentId: d.commitmentId, callId: callRef.id, amountMinor, remainingCommitmentMinor: info.remainingCommitmentMinor, remainingCapMinor: info.remainingCapMinor } });

@@ -836,33 +836,69 @@ exports.postCapitalCall = onCall(async (request) => {
   // تحقق بديل (لا فحص "السجل الأصل موجود؟"، ولا "لم يُعكَس من قبل؟"، ولا أن المبلغ هو فعلاً معكوس
   // الأصل بالضبط) — ثغرة حقيقية أُغلقت الآن بتحويل كل إنشاء قيد عكسي حصرياً لدالة reverseTransaction
   // المخصَّصة أدناه، التي تشتق كل الحقول من السجل الأصل نفسه بدل قبولها من العميل.
-  if (data.reversalOfId) {
+  if (data.reversalOfId !== undefined && data.reversalOfId !== null) {
     throw new HttpsError('invalid-argument', 'Reversal entries must be created via reverseTransaction, not postCapitalCall.');
+  }
+  // D7: هذه الدالة تنشئ نداءً نقدياً بحالة pending فقط، بلا أي ختم اعتماد. الاعتماد ينتقل حصراً عبر
+  // transitionLedgerRecord (الخادم وحده يكتب approvedBy/approvedAt عند approved)، والدفعة العينية
+  // (paid) لها مسار خادم مستقل في contribution-approvals.js. لذلك يُرفض هنا أي status غير pending
+  // وأي ختم اعتماد أو ربط عيني يرسله العميل بدل تجاهله بصمت، ليظهر أي تلاعب أو عميل قديم.
+  // توحيد "الفارغ" مع firestore.rules: الفارغ = غائب أو null فقط. السلسلة الفارغة '' ليست فارغة هنا
+  // (القواعد ترفضها لأن '' != null)، فتُرفض صراحةً بدل تجاهلها بصمت.
+  const filled = (v) => v !== undefined && v !== null;
+  if (filled(data.status) && data.status !== 'pending') {
+    throw new HttpsError('invalid-argument', 'postCapitalCall creates pending calls only; use transitionLedgerRecord to approve.');
+  }
+  if (filled(data.approvedBy) || filled(data.approvedAt)) {
+    throw new HttpsError('invalid-argument', 'approvedBy/approvedAt are server-written and cannot be supplied.');
+  }
+  if (filled(data.linkedCommitmentId) || filled(data.inKindAssetId) || filled(data.assetId) || filled(data.approvalRef)) {
+    throw new HttpsError('invalid-argument', 'In-kind or linked calls cannot be created via postCapitalCall.');
   }
   assertLedgerAmount(data, 'amount');
   if (!data.fundId || !data.investorId || !data.callDate) throw new HttpsError('invalid-argument', 'fundId, investorId and callDate are required.');
+  // قائمة سماح بالحقول بدل نسخ كل ما يرسله العميل (Object.assign سابقاً).
+  const record = {
+    fundId: data.fundId,
+    investorId: data.investorId,
+    callNumber: data.callNumber,
+    callDate: data.callDate,
+    amount: data.amount,
+    notes: data.notes || '',
+  };
+  Object.keys(record).forEach((k) => { if (record[k] === undefined) delete record[k]; });
+  // حقول يرسلها العميل ولا تُخزَّن: لا تُرفض حالياً لأن حمولة الواجهة المنشورة لم تُطابَق بعد مع المصدر
+  // المحلي (انظر خطة النشر). أسماؤها نص يرسله العميل، فلا تدخل السجل إطلاقاً (يُسجَّل العدد فقط)،
+  // وما يُعاد للعميل نفسه محدود: حتى 10 أسماء، كل اسم مقصوص إلى 40 محرفاً ومقيَّد بـ[A-Za-z0-9_]؛
+  // أي اسم خارج ذلك يُستبدل بالعلامة '(invalid-name)'.
+  const HANDLED_KEYS = new Set(['fundId', 'investorId', 'callNumber', 'callDate', 'amount', 'notes', 'status', 'approvedBy', 'approvedAt', 'linkedCommitmentId', 'reversalOfId', 'inKindAssetId', 'assetId', 'approvalRef']);
+  const unknownKeys = Object.keys(data).filter((k) => !HANDLED_KEYS.has(k)).sort();
+  const SAFE_NAME = /^[A-Za-z0-9_]{1,40}$/;
+  const ignoredFields = unknownKeys.slice(0, 10).map((k) => (SAFE_NAME.test(k) ? k : '(invalid-name)'));
+  const ignoredFieldCount = unknownKeys.length;
+  if (ignoredFieldCount) console.warn('postCapitalCall ignored unknown fields: count=' + ignoredFieldCount);
   // معرّف الوثيقة يُولَّد هنا مسبقاً (خارج المعاملة — doc() لا يحتاج معاملة) ليُعاد للعميل، الذي
   // يحتاجه لربط سجل التدقيق المحلي (transactions، منفصل تماماً عن oppAuditLog المُقفَل) بنفس معرّف
   // نداء رأس المال الذي أنشأه الخادم فعلياً — دون هذا، يفقد العميل القدرة على تسجيل تلك الحركة
   // بمعرّف صحيح في دفتر يومية المعاملات الخاص به.
   const ref = db.collection('capitalCalls').doc();
+  // سقف الالتزام يُعاد فرضه عند الترحيل إلى paid داخل transitionLedgerRecord، لا هنا.
   await db.runTransaction(async (tx) => {
-    if (data.status === 'paid') {
-      const committed = await committedForInvestorTx(tx, data.fundId, data.investorId);
-      const paid = await paidCallsForInvestorTx(tx, data.fundId, data.investorId);
-      if (paid + n(data.amount) > committed) {
-        throw new HttpsError('failed-precondition', 'Capital call exceeds investor commitment.');
-      }
-    }
-    tx.set(ref, Object.assign({}, data, {
-      status: data.status || 'pending',
-      approvedBy: data.approvedBy || email,
-      approvedAt: data.approvedAt || new Date().toISOString(),
+    // D6/D7: إعادة فحص العضوية الفعالة والدور داخل المعاملة نفسها (قبل أي كتابة). الفحص الأول (requireRole)
+    // خارج المعاملة، فسحب العضوية أو خفض الدور بعده وقبل الكتابة يجب أن يمنع الإنشاء. يطابق ما يفعله
+    // المصدر المنشور (authorizeInTx داخل المعاملة).
+    await authorizeContributionTx(tx, email, 'fund_manager');
+    tx.set(ref, Object.assign(record, {
+      status: 'pending',
+      linkedCommitmentId: null,
+      reversalOfId: null,
+      approvedBy: null,
+      approvedAt: null,
       createdBy: email,
       createdAt: FieldValue.serverTimestamp(),
     }));
   });
-  return { ok: true, id: ref.id };
+  return ignoredFieldCount ? { ok: true, id: ref.id, ignoredFields, ignoredFieldCount } : { ok: true, id: ref.id };
 });
 
 /* =========================================================================
@@ -900,6 +936,7 @@ exports.transitionLedgerRecord = onCall(async (request) => {
 
   const ref = db.collection(coll).doc(id);
   await db.runTransaction(async (tx) => {
+    await authorizeContributionTx(tx, email, 'fund_manager');
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError('not-found', 'Record not found.');
     const data = snap.data() || {};
@@ -971,6 +1008,7 @@ exports.reverseTransaction = onCall(async (request) => {
   const originalRef = db.collection(coll).doc(id);
   const newRef = db.collection(coll).doc();
   await db.runTransaction(async (tx) => {
+    await authorizeContributionTx(tx, email, 'fund_manager');
     const origSnap = await tx.get(originalRef);
     if (!origSnap.exists) throw new HttpsError('not-found', 'Original record not found.');
     const orig = origSnap.data() || {};
