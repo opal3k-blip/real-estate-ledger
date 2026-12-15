@@ -590,6 +590,31 @@ for(const [label,context] of [['outsider',ctxFor(OUTSIDER)],['anonymous',testEnv
   assert(true, '🔒 إنشاء نداء رأسمال جديد (يدوي عادي) مباشرة بحالة "paid" مرفوض — يجب أن يبدأ "pending" دائماً ويمر عبر البوابة');
   await assertSucceeds(setDoc(doc(dbFM,'capitalCalls','CC-GATE-PENDING-OK'), { fundId:'FND-1', investorId:'INV-1', callNumber:3, callDate:'2026-01-01', amount:100000, status:'pending', linkedCommitmentId:null, reversalOfId:null }));
   assert(true, '✅ إنشاء نداء رأسمال جديد بحالة "pending" (البداية الصحيحة) ينجح كما هو متوقَّع');
+  // D7: المسودة النقدية المشروعة تُقبل عند غياب حقلي الاعتماد أو عندما يكونان null، وتُرفض بأي ختم غير فارغ.
+  const d7Base = { fundId:'FND-1', investorId:'INV-1', callNumber:10, callDate:'2026-01-01', amount:100000, status:'pending', linkedCommitmentId:null, reversalOfId:null };
+  await assertSucceeds(setDoc(doc(dbFM,'capitalCalls','CC-D7-ABSENT'), Object.assign({}, d7Base)));
+  assert(true, '✅ D7: مسودة نقدية pending بلا حقلي approvedBy/approvedAt تُقبل');
+  await assertSucceeds(setDoc(doc(dbFM,'capitalCalls','CC-D7-NULL'), Object.assign({}, d7Base, { callNumber:11, approvedBy:null, approvedAt:null })));
+  assert(true, '✅ D7: مسودة الواجهة الحالية (approvedBy:null وapprovedAt:null) تُقبل');
+  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-D7-BY'), Object.assign({}, d7Base, { callNumber:12, approvedBy:FUND_MANAGER, approvedAt:null })));
+  assert(true, '🔒 D7: pending مع approvedBy غير فارغ مرفوض');
+  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-D7-AT'), Object.assign({}, d7Base, { callNumber:13, approvedBy:null, approvedAt:'2026-01-02T00:00:00.000Z' })));
+  assert(true, '🔒 D7: pending مع approvedAt غير فارغ مرفوض');
+  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-D7-BOTH'), Object.assign({}, d7Base, { callNumber:14, approvedBy:FUND_MANAGER, approvedAt:'2026-01-02' })));
+  assert(true, '🔒 D7: pending مع الختم كاملاً مرفوض');
+  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-D7-EMPTYSTR'), Object.assign({}, d7Base, { callNumber:15, approvedBy:'', approvedAt:'' })));
+  assert(true, '🔒 D7: القواعد أشد من الخادم عمداً — سلسلة فارغة ليست null فتُرفض في الإنشاء المباشر');
+  await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-D7-APPROVED'), Object.assign({}, d7Base, { callNumber:16, status:'approved', approvedBy:FUND_MANAGER, approvedAt:'2026-01-02' })));
+  assert(true, '🔒 D7: إنشاء مباشر بحالة approved مع ختم مرفوض (الحالة نفسها ممنوعة أصلاً)');
+  // مصفوفة القبول المشتركة مع الخادم والإيميوليتر (tests/fixtures/d7-capital-call-matrix.json): نفس الحمولات بالضبط.
+  const d7m = JSON.parse(readFileSync('../fixtures/d7-capital-call-matrix.json', 'utf8'));
+  let d7n = 0;
+  for(const c of d7m.cases){
+    const payload = Object.assign({}, d7m.base, c.patch); (c.remove||[]).forEach(k=>delete payload[k]);
+    const ref = doc(dbFM,'capitalCalls','CC-D7M-'+(++d7n)+'-'+c.id);
+    if(c.rules==='accept'){ await assertSucceeds(setDoc(ref, payload)); assert(true, '✅ D7-M '+c.id+' (قواعد: تُقبل) — '+c.desc); }
+    else { await assertFails(setDoc(ref, payload)); assert(true, '🔒 D7-M '+c.id+' (قواعد: تُرفض) — '+c.desc); }
+  }
   await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-GATE-REVERSAL-OK'), { fundId:'FND-1', investorId:'INV-1', callNumber:4, callDate:'2026-01-01', amount:-100000, status:'paid', linkedCommitmentId:null, reversalOfId:'CC-GATE-PENDING-OK' }));
   assert(true, '🔒 القيد العكسي ليس استثناءً لكتابة العميل؛ إنشاؤه عبر reverseTransaction.');
   await assertFails(setDoc(doc(dbFM,'capitalCalls','CC-GATE-REVERSAL-PENDING'), { fundId:'FND-1', investorId:'INV-1', callNumber:6, callDate:'2026-01-01', amount:-100000, status:'pending', linkedCommitmentId:null, reversalOfId:'CC-GATE-PENDING-OK' }));

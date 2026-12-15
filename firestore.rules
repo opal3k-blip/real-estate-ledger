@@ -347,6 +347,9 @@ service cloud.firestore {
         && request.resource.data.get('reversalOfId', null) == null
         && isUnlinkedCashCall(request.resource.data)
         && request.resource.data.get('status', null) == 'pending'
+        // D7: النداء pending لا يحمل ختم اعتماد؛ الخادم وحده يكتبه عند الانتقال إلى approved.
+        && request.resource.data.get('approvedBy', null) == null
+        && request.resource.data.get('approvedAt', null) == null
         && ledgerAmountOk(request.resource.data);
       allow update: if false;
       allow delete: if isFundManagerOrAbove() && resource.data.status == 'pending'

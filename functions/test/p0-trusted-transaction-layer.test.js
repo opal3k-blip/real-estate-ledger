@@ -140,10 +140,206 @@ function seedOpp(id, owner) {
     seedTeam();
     await expectThrow(() => fns.postCapitalCall(req(FM, { fundId: 'F1', investorId: 'INV1', callDate: '2026-01-01', amount: -100, status: 'paid', reversalOfId: 'CC_X' })), 'invalid-argument', 'reversal via postCapitalCall');
   });
-  await test('postCapitalCall يرفض نداء paid يتجاوز الالتزام', async () => {
+  await test('postCapitalCall يرفض نداء paid (D7: الإنشاء pending فقط، والسقف يُفرض عند الترحيل)', async () => {
     seedTeam();
     db.__seed('commitments', 'CMT1', { fundId: 'F1', investorId: 'INV1', commitmentAmount: 500 });
-    await expectThrow(() => fns.postCapitalCall(req(FM, { fundId: 'F1', investorId: 'INV1', callDate: '2026-01-01', amount: 600, status: 'paid' })), 'failed-precondition', 'over-commitment paid call');
+    await expectThrow(() => fns.postCapitalCall(req(FM, { fundId: 'F1', investorId: 'INV1', callDate: '2026-01-01', amount: 600, status: 'paid' })), 'invalid-argument', 'paid creation rejected');
+    assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, 0, 'لا سجل يُنشأ عند الرفض');
+  });
+
+  console.log('\n== D7 — postCapitalCall: بلا ختم اعتماد عند الإنشاء، والخادم وحده يختم عند approved ==');
+  const D7_BASE = { fundId: 'F1', investorId: 'INV1', callDate: '2026-01-01', amount: 100 };
+  await test('D7-1: النداء pending يُنشأ بلا approvedBy/approvedAt', async () => {
+    seedTeam();
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, { status: 'pending', approvedBy: null, approvedAt: null })));
+    const rec = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(rec.status, 'pending');
+    assert.strictEqual(rec.approvedBy, null);
+    assert.strictEqual(rec.approvedAt, null);
+    assert.strictEqual(rec.createdBy, FM);
+  });
+  await test('D7-1b: الاستدعاء بلا حقل status ينتج pending بلا ختم', async () => {
+    seedTeam();
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE)));
+    const rec = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(rec.status, 'pending');
+    assert.strictEqual(rec.approvedBy, null);
+    assert.strictEqual(rec.approvedAt, null);
+  });
+  await test('D7-2: ختم اعتماد مرسَل من العميل يُرفض ولا يُنشأ سجل', async () => {
+    seedTeam();
+    await expectThrow(() => fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, { approvedBy: 'someone@else.com' }))), 'invalid-argument', 'client approvedBy');
+    await expectThrow(() => fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, { approvedAt: '2026-01-01T00:00:00.000Z' }))), 'invalid-argument', 'client approvedAt');
+    assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, 0);
+  });
+  await test('D7-3: status = approved أو paid أو waived أو قيمة غريبة يُرفض عند الإنشاء', async () => {
+    seedTeam();
+    for (const status of ['approved', 'paid', 'waived', 'PENDING', 'garbage']) {
+      await expectThrow(() => fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, { status }))), 'invalid-argument', 'status ' + status);
+    }
+    assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, 0);
+  });
+  await test('D7-4: الربط العيني (linkedCommitmentId/inKindAssetId/assetId/approvalRef) يُرفض عبر هذه الدالة', async () => {
+    seedTeam();
+    for (const extra of [{ linkedCommitmentId: 'CMT9' }, { inKindAssetId: 'A1' }, { assetId: 'A1' }, { approvalRef: 'AP1' }]) {
+      await expectThrow(() => fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, extra))), 'invalid-argument', 'linked field ' + Object.keys(extra)[0]);
+    }
+    assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, 0);
+  });
+  await test('D7-5: قائمة سماح — حقل غير معروف يرسله العميل لا يُخزَّن', async () => {
+    seedTeam();
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, { evilField: 'x', createdBy: 'forged@x.com' })));
+    const rec = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(rec.evilField, undefined);
+    assert.strictEqual(rec.createdBy, FM, 'createdBy يأتي من الجلسة لا من العميل');
+  });
+  await test('D7-6: الانتقال إلى approved يكتب الختم من الخادم (بريد المستدعي ووقت ISO) لا من العميل', async () => {
+    seedTeam();
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE)));
+    await fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: resp.id, toStatus: 'approved', approvedBy: 'forged@x.com', approvedAt: '1999-01-01' }));
+    const rec = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(rec.status, 'approved');
+    assert.strictEqual(rec.approvedBy, FM);
+    assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(rec.approvedAt) && rec.approvedAt !== '1999-01-01', 'approvedAt وقت الخادم بصيغة ISO');
+  });
+  await test('D7-7: السداد يحتفظ بختم الاعتماد السابق ولا يعيد كتابته', async () => {
+    seedTeam();
+    db.__seed('commitments', 'CMT1', { fundId: 'F1', investorId: 'INV1', commitmentAmount: 1000 });
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE)));
+    await fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: resp.id, toStatus: 'approved' }));
+    const stamped = Object.assign({}, db.__get('capitalCalls', resp.id));
+    await fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: resp.id, toStatus: 'paid' }));
+    const paid = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(paid.status, 'paid');
+    assert.strictEqual(paid.approvedBy, stamped.approvedBy);
+    assert.strictEqual(paid.approvedAt, stamped.approvedAt);
+  });
+  await test('D7-7b: الإعفاء (waived) يحتفظ بختم الاعتماد السابق ولا يعيد كتابته', async () => {
+    seedTeam();
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE)));
+    await fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: resp.id, toStatus: 'approved' }));
+    const stamped = Object.assign({}, db.__get('capitalCalls', resp.id));
+    assert.strictEqual(stamped.approvedBy, FM);
+    assert.ok(stamped.approvedAt);
+    // معتمِد آخر (أدمن) ينفّذ الإعفاء: يجب ألا يستبدل ختم الاعتماد الأصلي ببريده.
+    await fns.transitionLedgerRecord(req(ADMIN, { kind: 'capitalCall', id: resp.id, toStatus: 'waived' }));
+    const waived = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(waived.status, 'waived');
+    assert.strictEqual(waived.approvedBy, stamped.approvedBy, 'approvedBy يبقى معتمِد approved لا منفّذ الإعفاء');
+    assert.strictEqual(waived.approvedAt, stamped.approvedAt);
+  });
+  await test('D7-8: سقف الالتزام لا يزال يُفرض عند الترحيل إلى paid لنداء أُنشئ عبر postCapitalCall', async () => {
+    seedTeam();
+    db.__seed('commitments', 'CMT1', { fundId: 'F1', investorId: 'INV1', commitmentAmount: 500 });
+    const resp = await fns.postCapitalCall(req(FM, Object.assign({}, D7_BASE, { amount: 600 })));
+    await fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: resp.id, toStatus: 'approved' }));
+    await expectThrow(() => fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: resp.id, toStatus: 'paid' })), 'failed-precondition', 'cap at paid');
+    assert.strictEqual(db.__get('capitalCalls', resp.id).status, 'approved');
+  });
+
+  console.log('\n== D6 — تغطية العضوية على transitionLedgerRecord و reverseTransaction (فجوة سابقة) ==');
+  await test('D6-1: عضو منتهي الصلاحية لا يستدعي transitionLedgerRecord ولا يتغير السجل', async () => {
+    seedTeam();
+    db.__seed('capitalCalls', 'CC-D6-1', { fundId: 'F1', investorId: 'INV1', amount: 100, status: 'pending' });
+    await expectThrow(() => fns.transitionLedgerRecord(req(EXPIRED, { kind: 'capitalCall', id: 'CC-D6-1', toStatus: 'approved' })), 'permission-denied', 'expired transition');
+    assert.strictEqual(db.__get('capitalCalls', 'CC-D6-1').status, 'pending');
+  });
+  await test('D6-2: عضو غير موجود في team_members لا يستدعي transitionLedgerRecord', async () => {
+    seedTeam();
+    db.__seed('capitalCalls', 'CC-D6-2', { fundId: 'F1', investorId: 'INV1', amount: 100, status: 'pending' });
+    await expectThrow(() => fns.transitionLedgerRecord(req('ghost@example.com', { kind: 'capitalCall', id: 'CC-D6-2', toStatus: 'approved' })), 'permission-denied', 'ghost transition');
+  });
+  await test('D6-3: الأدمن يتجاوز فحص العضوية في transitionLedgerRecord ويُختم بريده', async () => {
+    seedTeam();
+    db.__seed('capitalCalls', 'CC-D6-3', { fundId: 'F1', investorId: 'INV1', amount: 100, status: 'pending' });
+    await fns.transitionLedgerRecord(req(ADMIN, { kind: 'capitalCall', id: 'CC-D6-3', toStatus: 'approved' }));
+    assert.strictEqual(db.__get('capitalCalls', 'CC-D6-3').approvedBy, ADMIN);
+  });
+  await test('D6-4: عضو منتهي الصلاحية وعضو غير موجود لا يستدعيان reverseTransaction', async () => {
+    seedTeam();
+    db.__seed('capitalCalls', 'CC-D6-4', { fundId: 'F1', investorId: 'INV1', amount: 100, status: 'paid' });
+    await expectThrow(() => fns.reverseTransaction(req(EXPIRED, { kind: 'capitalCall', id: 'CC-D6-4' })), 'permission-denied', 'expired reverse');
+    await expectThrow(() => fns.reverseTransaction(req('ghost@example.com', { kind: 'capitalCall', id: 'CC-D6-4' })), 'permission-denied', 'ghost reverse');
+    assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, 1, 'لا قيد عكسي يُنشأ');
+  });
+
+  // D7-R01/R02: change authorization after requireRole but before transaction reads.
+  const permissionChanges = {
+    removed: () => { delete db.store.team_members[FM]; },
+    expired: () => { db.store.team_members[FM] = { expiresAt: { toMillis: () => 1 } }; },
+    malformed: () => { db.store.team_members[FM] = { expiresAt: 'not-a-date' }; },
+    downgraded: () => { db.store.team_roles[FM] = { role: 'analyst' }; },
+  };
+  for (const [kind, collection, status, target] of [
+    ['capitalCall', 'capitalCalls', 'pending', 'approved'],
+    ['capitalCall', 'capitalCalls', 'approved', 'paid'],
+    ['capitalCall', 'capitalCalls', 'approved', 'waived'],
+    ['distribution', 'distributions', 'declared', 'approved'],
+    ['distribution', 'distributions', 'approved', 'paid'],
+    ['capitalCall', 'capitalCalls', 'paid', 'reverse'],
+    ['distribution', 'distributions', 'paid', 'reverse'],
+    ['commitment', 'commitments', null, 'reverse'],
+  ]) {
+    const reverse = target === 'reverse';
+    for (const [change, mutate] of Object.entries(permissionChanges)) {
+      await test('D7-R0' + (reverse ? '2' : '1') + ' ' + kind + ' ' + target + ' ' + change, async () => {
+        seedTeam();
+        const id = 'D7-TX';
+        const owner = { fundId: 'F1', investorId: 'INV1' };
+        if (kind === 'capitalCall') db.__seed('commitments', 'LIMIT', { ...owner, commitmentAmount: 500 });
+        db.__seed(collection, id, kind === 'commitment'
+          ? { ...owner, commitmentAmount: 100 } : { ...owner, amount: 100, status });
+        const snapshot = () => JSON.stringify([db.__all(collection), db.__all('transactions')]);
+        const before = snapshot();
+        const original = db.runTransaction;
+        let entered = false;
+        db.runTransaction = async (fn) => {
+          entered = true;
+          mutate();
+          return original.call(db, fn);
+        };
+        try {
+          await assert.rejects(async () => reverse
+            ? fns.reverseTransaction(req(FM, { kind, id }))
+            : fns.transitionLedgerRecord(req(FM, { kind, id, toStatus: target })),
+          { code: 'permission-denied' });
+          assert.ok(entered, 'must reach transaction boundary');
+          assert.strictEqual(snapshot(), before, 'ledger and transaction log must stay unchanged');
+        } finally {
+          db.runTransaction = original;
+        }
+      });
+    }
+  }
+
+  console.log('\n== D7/D6 — postCapitalCall يعيد فحص العضوية والدور داخل المعاملة (سحب الصلاحية بعد الفحص الأول) ==');
+  async function revokeAfterFirstCheck(mutate, label) {
+    seedTeam();
+    const realTx = db.runTransaction.bind(db);
+    db.runTransaction = async (fn) => { mutate(); return realTx(fn); };
+    const before = Object.keys(db.__all('capitalCalls')).length;
+    try {
+      await expectThrow(() => fns.postCapitalCall(req(FM, { fundId: 'F1', investorId: 'INV1', callDate: '2026-01-01', amount: 100 })), 'permission-denied', label);
+    } finally { db.runTransaction = realTx; }
+    assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, before, 'لا نداء يُكتب عند سحب الصلاحية');
+  }
+  await test('D7-R1: عضوية FM تُحذف من team_members بعد الفحص الأول وقبل المعاملة: يُرفض ولا يُكتب نداء', async () => {
+    await revokeAfterFirstCheck(() => { delete db.store.team_members[FM]; }, 'membership removed after first check');
+  });
+  await test('D7-R2: expiresAt ينقضي بعد الفحص الأول وقبل المعاملة: يُرفض ولا يُكتب نداء', async () => {
+    await revokeAfterFirstCheck(() => { db.store.team_members[FM] = { expiresAt: { toMillis: () => Date.now() - 1000 } }; }, 'membership expired after first check');
+  });
+  await test('D7-R3: الدور يُخفَّض إلى analyst بعد الفحص الأول وقبل المعاملة: يُرفض ولا يُكتب نداء', async () => {
+    await revokeAfterFirstCheck(() => { db.store.team_roles[FM] = { role: 'analyst' }; }, 'role downgraded after first check');
+  });
+  await test('D7-R4: expiresAt يصبح غير صالح (سلسلة) بعد الفحص الأول: يُرفض داخل المعاملة (فشل مغلق)', async () => {
+    await revokeAfterFirstCheck(() => { db.store.team_members[FM] = { expiresAt: 'not-a-date' }; }, 'invalid expiresAt inside transaction');
+  });
+  await test('D7-R5: شاهد إيجابي: عضو فعّال بلا تغيير ينشئ نداءً pending بلا ختم', async () => {
+    seedTeam();
+    const resp = await fns.postCapitalCall(req(FM, { fundId: 'F1', investorId: 'INV1', callDate: '2026-01-01', amount: 100 }));
+    const rec = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(rec.status, 'pending'); assert.strictEqual(rec.approvedBy, null); assert.strictEqual(rec.approvedAt, null);
   });
 
   console.log('\n== updateIcConditionStatus — [السيناريو المسمّى: owner/admin condition update] ==');
@@ -188,6 +384,72 @@ function seedOpp(id, owner) {
     seedTeam();
     db.__seed('capitalCalls', 'CC2', { fundId: 'F1', investorId: 'INV1', amount: 100, status: 'pending' });
     await expectThrow(() => fns.transitionLedgerRecord(req(FM, { kind: 'capitalCall', id: 'CC2', toStatus: 'paid' })), 'failed-precondition', 'skip approval gate');
+  });
+  // ---- مصفوفة القبول المشتركة (tests/fixtures/d7-capital-call-matrix.json): نفس الحمولات تُشغَّل على الخادم هنا،
+  // وعلى القواعد في tests/rules/rules.test.mjs، وعلى الإيميوليتر في in-kind-approval-chain.emulator.test.js.
+  const D7_MATRIX = require('../../tests/fixtures/d7-capital-call-matrix.json');
+  const d7Payload = (c) => { const o = Object.assign({}, D7_MATRIX.base, c.patch); (c.remove || []).forEach((k) => delete o[k]); return o; };
+  await test('D7-M0: مفاتيح مصفوفة القبول = مفاتيح blankCapitalCall في src/core.js (حارس انحراف الحمولة)', async () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '../../src/core.js'), 'utf8');
+    const m = src.match(/function blankCapitalCall\(fundId\)\{ return \{([^}]*)\}/);
+    assert.ok(m, 'blankCapitalCall غير موجودة في core.js');
+    const keys = [...m[1].matchAll(/(\w+):/g)].map((x) => x[1]).sort();
+    assert.deepStrictEqual(keys, D7_MATRIX.uiKeys);
+  });
+  for (const c of D7_MATRIX.cases) {
+    await test('D7-M ' + c.id + ' (خادم: ' + c.server + ')', async () => {
+      seedTeam();
+      const before = Object.keys(db.__all('capitalCalls')).length;
+      if (c.server === 'reject') {
+        await expectThrow(() => fns.postCapitalCall(req(FM, d7Payload(c))), 'invalid-argument', c.id);
+        assert.strictEqual(Object.keys(db.__all('capitalCalls')).length, before, 'لا سجل يُكتب عند الرفض');
+      } else {
+        const resp = await fns.postCapitalCall(req(FM, d7Payload(c)));
+        const rec = db.__get('capitalCalls', resp.id);
+        assert.strictEqual(rec.status, 'pending');
+        assert.strictEqual(rec.approvedBy, null);
+        assert.strictEqual(rec.approvedAt, null);
+        assert.strictEqual(rec.createdBy, FM);
+        if (c.id === 'UNKNOWN-FIELD') {
+          assert.strictEqual(rec.currency, undefined, 'الحقل المجهول لا يُخزَّن');
+          assert.deepStrictEqual(resp.ignoredFields, ['currency'], 'ويُبلغ عنه صراحةً');
+        } else {
+          assert.strictEqual(resp.ignoredFields, undefined, 'حمولة الواجهة لا تحمل حقولًا مجهولة');
+        }
+      }
+    });
+  }
+  await test('D7-L: أسماء الحقول المجهولة لا تدخل السجل خامًا، وما يُعاد محدود ومعقَّم', async () => {
+    seedTeam();
+    const hostile = ['<script>alert(1)</script>', 'x'.repeat(500), 'سر\nمعلومة', 'okName'];
+    const extra = {};
+    hostile.forEach((k) => { extra[k] = 1; });
+    for (let i = 0; i < 20; i += 1) extra['f' + String(i).padStart(2, '0')] = i;
+    const logged = [];
+    const origWarn = console.warn; const origLog = console.log; const origErr = console.error;
+    console.warn = (...a) => logged.push(a.join(' ')); console.log = (...a) => logged.push(a.join(' ')); console.error = (...a) => logged.push(a.join(' '));
+    let resp;
+    try { resp = await fns.postCapitalCall(req(FM, Object.assign({}, d7Payload({ patch: {} }), extra))); }
+    finally { console.warn = origWarn; console.log = origLog; console.error = origErr; }
+    const all = logged.join('\n');
+    assert.ok(!all.includes('script'), 'لا اسم خام في السجل');
+    assert.ok(!all.includes('okName') && !all.includes('f00'), 'ولا حتى الأسماء الآمنة تُسجَّل');
+    assert.ok(!all.includes('xxxxxxxxxx'), 'ولا نص طويل');
+    assert.ok(/count=24/.test(all), 'يُسجَّل العدد فقط');
+    assert.strictEqual(resp.ignoredFieldCount, 24);
+    assert.ok(resp.ignoredFields.length <= 10, 'حد أقصى 10 أسماء');
+    resp.ignoredFields.forEach((n) => assert.ok(n === '(invalid-name)' || /^[A-Za-z0-9_]{1,40}$/.test(n), 'اسم معقَّم: ' + n));
+    const rec = db.__get('capitalCalls', resp.id);
+    assert.strictEqual(rec.okName, undefined); assert.strictEqual(rec.f00, undefined);
+  });
+  await test('D7-9: لا يمكن القفز من pending مباشرة إلى waived، ويبقى الختم null', async () => {
+    seedTeam();
+    db.__seed('capitalCalls', 'CC2W', { fundId: 'F1', investorId: 'INV1', amount: 100, status: 'pending', approvedBy: null, approvedAt: null });
+    await expectThrow(() => fns.transitionLedgerRecord(req(ADMIN, { kind: 'capitalCall', id: 'CC2W', toStatus: 'waived' })), 'failed-precondition', 'skip approval gate to waived');
+    const rec = db.__get('capitalCalls', 'CC2W');
+    assert.strictEqual(rec.status, 'pending');
+    assert.strictEqual(rec.approvedBy, null);
+    assert.strictEqual(rec.approvedAt, null);
   });
   await test('approved -> waived مسموح لـcapitalCall فقط', async () => {
     seedTeam();

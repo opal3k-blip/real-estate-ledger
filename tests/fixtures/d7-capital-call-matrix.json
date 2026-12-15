@@ -1,0 +1,235 @@
+{
+ "uiKeys": [
+  "amount",
+  "approvedAt",
+  "approvedBy",
+  "callDate",
+  "callNumber",
+  "fundId",
+  "investorId",
+  "linkedCommitmentId",
+  "notes",
+  "reversalOfId",
+  "status"
+ ],
+ "base": {
+  "fundId": "FND-1",
+  "investorId": "INV-1",
+  "callNumber": 1,
+  "callDate": "2026-01-01",
+  "amount": 100000,
+  "status": "pending",
+  "notes": "",
+  "linkedCommitmentId": null,
+  "reversalOfId": null,
+  "approvedBy": null,
+  "approvedAt": null
+ },
+ "cases": [
+  {
+   "id": "UI-EXACT",
+   "desc": "حمولة الواجهة كما هي من blankCapitalCall (11 مفتاحًا، الختم null)",
+   "patch": {},
+   "remove": [],
+   "server": "accept",
+   "rules": "accept"
+  },
+  {
+   "id": "STAMP-ABSENT",
+   "desc": "حقلا الاعتماد غائبان",
+   "patch": {},
+   "remove": [
+    "approvedBy",
+    "approvedAt"
+   ],
+   "server": "accept",
+   "rules": "accept"
+  },
+  {
+   "id": "STAMP-BY",
+   "desc": "approvedBy غير فارغ",
+   "patch": {
+    "approvedBy": "x@y.com"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STAMP-AT",
+   "desc": "approvedAt غير فارغ",
+   "patch": {
+    "approvedAt": "2026-01-02T00:00:00.000Z"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STAMP-BOTH",
+   "desc": "الختم كاملًا",
+   "patch": {
+    "approvedBy": "x@y.com",
+    "approvedAt": "2026-01-02"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STAMP-EMPTY-STR",
+   "desc": "سلسلة فارغة في الختم (توحيد: ليست null فتُرفض على البوابتين)",
+   "patch": {
+    "approvedBy": "",
+    "approvedAt": ""
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STATUS-APPROVED",
+   "desc": "status=approved",
+   "patch": {
+    "status": "approved"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STATUS-PAID",
+   "desc": "status=paid",
+   "patch": {
+    "status": "paid"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STATUS-WAIVED",
+   "desc": "status=waived",
+   "patch": {
+    "status": "waived"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STATUS-EMPTY-STR",
+   "desc": "status فارغة",
+   "patch": {
+    "status": ""
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STATUS-APPROVED-STAMPED",
+   "desc": "approved مع ختم",
+   "patch": {
+    "status": "approved",
+    "approvedBy": "x@y.com",
+    "approvedAt": "2026-01-02"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "LINK-COMMITMENT",
+   "desc": "linkedCommitmentId معبّأ",
+   "patch": {
+    "linkedCommitmentId": "CMT-9"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "LINK-INKIND-ASSET",
+   "desc": "inKindAssetId معبّأ",
+   "patch": {
+    "inKindAssetId": "A1"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "LINK-ASSET",
+   "desc": "assetId معبّأ",
+   "patch": {
+    "assetId": "A1"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "LINK-APPROVAL-REF",
+   "desc": "approvalRef معبّأ",
+   "patch": {
+    "approvalRef": "AP1"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "LINK-EMPTY-STR",
+   "desc": "linkedCommitmentId=''",
+   "patch": {
+    "linkedCommitmentId": ""
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "REVERSAL-ID",
+   "desc": "reversalOfId معبّأ",
+   "patch": {
+    "reversalOfId": "CC-1"
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "REVERSAL-EMPTY-STR",
+   "desc": "reversalOfId=''",
+   "patch": {
+    "reversalOfId": ""
+   },
+   "remove": [],
+   "server": "reject",
+   "rules": "reject"
+  },
+  {
+   "id": "STATUS-ABSENT",
+   "desc": "status غائب: الخادم يفرض pending، والقواعد تشترطه صراحةً في الكتابة المباشرة",
+   "patch": {},
+   "remove": [
+    "status"
+   ],
+   "server": "accept",
+   "rules": "reject",
+   "note": "تباين مقصود وحيد: الخادم يملأ pending، العميل المباشر يجب أن يرسله"
+  },
+  {
+   "id": "UNKNOWN-FIELD",
+   "desc": "حقل مجهول (currency)",
+   "patch": {
+    "currency": "SAR"
+   },
+   "remove": [],
+   "server": "accept",
+   "rules": "accept",
+   "note": "الخادم لا يخزّنه ويُبلغ عنه في ignoredFields؛ القواعد لا تقيّد الحقول الإضافية في الكتابة المباشرة (ثغرة منفصلة عن D7)"
+  }
+ ]
+}
