@@ -129,7 +129,7 @@ export function registerAuditTrail(core){
 
     let diffs;
     try{
-      diffs = deepDiff(core.withDefaults(oldData), newData, '', []);
+      diffs = deepDiff(core.editableOpportunity ? core.editableOpportunity(oldData) : core.withDefaults(oldData), newData, '', []);
     }catch(e){ console.error('audit diff error:', e); diffs = []; }
     if(diffs.length===0) return; // لا تغييرات حقيقية — لا داعي لتسجيل شيء (مثلاً حفظ بدون أي تعديل)
 

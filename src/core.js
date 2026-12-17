@@ -1481,7 +1481,7 @@ const F = {
   },
   pct(path,label,labelEn,val,opts={}){
     return `<div class="field ${opts.span2?'span2':''} ${opts.required?'is-required':''}"><label><span>${T(label,labelEn||label)}${reqStar(opts)}</span>${LANG==='ar'&&labelEn?`<span class="en">${labelEn}</span>`:''}</label>
-      <div class="suffix-wrap"><input type="number" data-pct="1" name="${path}" value="${(val*100).toFixed(opts.dec==null?2:opts.dec)}" step="${opts.step||'0.1'}">
+      <div class="suffix-wrap"><input type="number" data-pct="1" name="${path}" value="${h16EditFields.has(path) && !Number.isFinite(val) ? '' : (val*100).toFixed(opts.dec==null?2:opts.dec)}" step="${opts.step||'0.1'}">
         <span class="suffix">%</span></div>
       ${opts.hint?'<div class="hint">'+opts.hint+'</div>':''}</div>`;
   },
@@ -1911,6 +1911,7 @@ function renderStepFieldsCore(idx, d){
         ${F.pct('exitCosts.broker','عمولة السمسرة','Broker commission', d.exitCosts.broker, {required:true, dec:2})}
         ${F.pct('exitCosts.legal','رسوم قانونية وتصرف','Legal / disposal', d.exitCosts.legal, {required:true, dec:2})}
         ${F.pct('exitCosts.rett','ضريبة التصرف العقاري (RETT)','RETT', d.exitCosts.rett, {dec:2})}
+        ${F.pct('exitCosts.exitFee','رسوم خروج إضافية','Additional exit fee', d.exitCosts.exitFee, {dec:2})}
       </div>`;
     case 9: return `
       <div class="grid3">
@@ -2904,6 +2905,7 @@ ${T('بدلاً من بيع الأصل في نهاية المدة، يقوم ا�
             ${valueEnhancerIdeas(d).map(idea=>`<li style="font-size:12.5px; line-height:1.6; color:var(--ink-soft);">${esc(idea)}</li>`).join('')}
           </ul>
           ${(()=>{ const opt = runOptimizer(d); if(!opt.best) return `<p class="note">${T('لم يُعثر على تركيبة أفضل من الوضع الحالي ضمن','No combination better than the current position was found within')} ${opt.triedCount} ${T('محاولة مع الحفاظ على DSCR ≥ الحد الأدنى.','attempts while keeping DSCR ≥ the minimum.')}</p>`;
+            const hasInputs = optimizerHasSourceInputs(rec.data, d);
             const b = opt.best, upliftPts = ((b.irr-opt.base.equityIRR)*100).toFixed(1);
             return `
             <div class="kv" style="background:var(--accent-soft); border-radius:10px; padding:12px 14px;">
@@ -2916,7 +2918,8 @@ ${T('بدلاً من بيع الأصل في نهاية المدة، يقوم ا�
               <div class="k">${T('MOIC الناتج','Resulting MOIC')}</div><div class="v">${b.moic.toFixed(2)}×</div>
               <div class="k">${T('DSCR الناتج','Resulting DSCR')}</div><div class="v">${b.dscr!=null?b.dscr.toFixed(2)+'×':'—'}</div>
             </div>
-            ${canEditOpp(rec)? `<button type="button" class="btn btn-sm btn-primary" data-action="apply-optimizer" data-id="${rec.id}" style="margin-top:10px;">✅ ${T('تطبيق هذه التركيبة على الفرصة الآن','Apply this combination to the opportunity now')}</button>
+            ${canEditOpp(rec) && !hasInputs ? '<p data-source-missing>'+T('أكمل القيم الناقصة قبل تطبيق التوصية','Complete missing values before applying')+'</p>' : ''}
+            ${canEditOpp(rec) && hasInputs? `<button type="button" class="btn btn-sm btn-primary" data-action="apply-optimizer" data-id="${rec.id}" style="margin-top:10px;">✅ ${T('تطبيق هذه التركيبة على الفرصة الآن','Apply this combination to the opportunity now')}</button>
             <p class="note" style="margin-top:6px; font-size:11px;">${T('يعدّل نسبة التمويل وسعر الأرض/الإيجار أو سعر البيع في بيانات الفرصة مباشرة ويعيد حساب كل المؤشرات — راجع القيم الجديدة بعد التطبيق، ويمكن التراجع بتعديلها يدوياً من زر "تعديل".','Updates the financing ratio and land price/rent or sale price directly in the opportunity data and recalculates every metric — review the new values after applying; you can revert by editing them manually via the "Edit" button.')}</p>` : ''}
             <p class="note" style="margin-top:10px; font-size:11.5px;">${T('بحث آلي بسيط على روافع مالية/تسعيرية فقط (نسبة التمويل، سعر الأرض، الإيجار أو سعر البيع) ضمن قيد DSCR — ليس توصية تفاوضية نهائية، ويتطلب تأكيد إمكانية تطبيقه فعلياً في السوق مع الطرف الآخر.','A simple automated search over financial/pricing levers only (financing ratio, land price, rent or sale price) subject to the DSCR constraint — not a final negotiating recommendation, and requires confirming it is actually achievable in the market with the counterparty.')}</p>`; })()}
         </div>
@@ -2960,6 +2963,77 @@ ${T('بدلاً من بيع الأصل في نهاية المدة، يقوم ا�
    ========================================================================= */
 /* Phase 3A-2b — which wizard step edits a given field path (null if none). Pure lookup over the
    real step renderers, so it can never drift from the form. exitCosts.* resolves to its first field. */
+function optimizerHasSourceInputs(source, normalized){
+  // A blank/null rate can become an implicit zero in financial arithmetic.
+  // Check the stored numbers themselves; explicit zero remains eligible.
+  for(const key of ['saibor','margin','ltc']){
+    if(!Number.isFinite(source?.financing?.[key])) return false;
+  }
+  // The two-tranche calculation substitutes rates for null inputs.
+  // Do not treat those substitutes as a user-sourced proposal.
+  if(normalized.financing?.structure==='senior_mezz' &&
+     (!Number.isFinite(source?.financing?.seniorPct) ||
+      !Number.isFinite(source?.financing?.mezzMarginAdj))) return false;
+  // A closing refinance must not save missing terms as numeric defaults.
+  // Require source numbers only; leave pricing and zero semantics unchanged.
+  const closingRefi = (normalized.meta?.oppType==='income' &&
+      normalized.income?.holdStrategy==='refinance_close') ||
+    (normalized.meta?.oppType==='development' &&
+      normalized.strategy?.exitStrategy===DEV_REFI_STRATEGY_KEY);
+  if(closingRefi && (!Number.isFinite(source?.income?.refinance?.refiLtv) ||
+      !Number.isFinite(source?.income?.refinance?.refiCostPct))) return false;
+  // A perpetual hold proposal saves all four terms, even if the current
+  // interval disables refinancing. Never create them from missing inputs.
+  if(normalized.meta?.oppType==='income' && normalized.income?.holdStrategy==='perpetual_hold'){
+    for(const key of ['intervalYears','analysisHorizon','refiLtv','refiCostPct']){
+      if(!Number.isFinite(source?.income?.refinance?.[key])) return false;
+    }
+  }
+  // Never persist an inferred income mix or silent cost defaults.
+  // Sale inputs matter here only when rental and sale are combined.
+  if(normalized.meta?.oppType==='income'){
+    if(typeof source?.income?.mixedUse!=='boolean' ||
+       !Number.isFinite(source.income.opex) ||
+       !Number.isFinite(source.development?.contingency) ||
+       !Number.isFinite(source.development?.efficiency)) return false;
+    if(source.income.mixedUse && (!Number.isFinite(source.strategy?.salePct) ||
+       !Number.isFinite(source.development?.salePrice))) return false;
+  }
+  // An absent exit rate may be filled in on save, while null can
+  // silently price as zero. Only confirm costs sourced as numbers.
+  for(const key of ['broker','legal','rett','exitFee']){
+    if(!Number.isFinite(source?.exitCosts?.[key])) return false;
+  }
+  if(!Number.isFinite(source?.fees?.disposition)) return false;
+  for(const group of ['financing','criteria','fees']){
+    for(const [key,value] of Object.entries(normalized[group] || {})){
+      if(typeof value==='number' && !Object.prototype.hasOwnProperty.call(source?.[group] || {},key)) return false;
+    }
+  }
+  return true;
+}
+// H16: display defaults must not create evidence of user input on an existing record.
+const h16EditFields = new Set([
+  'income.refinance.refiLtv', 'income.refinance.refiCostPct',
+  'exitCosts.broker', 'exitCosts.legal', 'exitCosts.rett', 'exitCosts.exitFee', 'fees.disposition',
+]);
+function removeH16Value(data, path){
+  const keys = path.split('.');
+  const key = keys.pop();
+  const parent = keys.reduce((obj, k)=>obj?.[k], data);
+  if(parent && typeof parent==='object') delete parent[key];
+}
+function editableOpportunity(data){
+  const draft = withDefaults(data);
+  for(const path of h16EditFields){
+    const keys = path.split('.');
+    const key = keys.pop();
+    const source = keys.reduce((obj, k)=>obj?.[k], data);
+    if(!Object.prototype.hasOwnProperty.call(source ?? {}, key)) removeH16Value(draft, path);
+  }
+  return draft;
+}
+
 function wizardStepForPath(path, d){
   const p = path==='exitCosts.*' ? 'exitCosts.rett' : path;
   for(let i=0;i<STEPS.length;i++){
@@ -4080,13 +4154,13 @@ document.addEventListener('click', async (e)=>{
   if(action==='open-wizard'){ wizard = { step:0, draft: blankOpportunity(), editId:null }; render(); return; }
   if(action==='edit-opp'){
     const rec = opportunities.find(o=>o.id===el.dataset.id);
-    if(rec && canEditOpp(rec)){ wizard = { step:0, draft: withDefaults(rec.data), editId: rec.id }; openDetailId=null; render(); }
+    if(rec && canEditOpp(rec)){ wizard = { step:0, draft: editableOpportunity(rec.data), editId: rec.id }; openDetailId=null; render(); }
     return;
   }
   if(action==='fix-field'){
     const rec = opportunities.find(o=>o.id===el.dataset.id);
     if(!rec || !canEditOpp(rec)) return;
-    const dd = withDefaults(rec.data);
+    const dd = editableOpportunity(rec.data);
     const hit = wizardStepForPath(el.dataset.path, dd);
     if(!hit) return;
     wizard = { step:hit.step, draft: dd, editId: rec.id }; openDetailId=null; render();
@@ -4100,16 +4174,22 @@ document.addEventListener('click', async (e)=>{
     // تطبيق فوري بضغطة واحدة لأفضل تركيبة وجدتها التوصيات الاستثمارية — بدون المرور بالمعالج كامل.
     const rec = opportunities.find(o=>o.id===el.dataset.id);
     if(!rec || !canEditOpp(rec)) return;
-    const d = withDefaults(rec.data);
-    const opt = runOptimizer(d);
-    if(!opt.best) return;
-    const b = opt.best;
-    d.financing.ltc = b.ltc;
-    if(b.landD) d.land.price = d.land.price * (1+b.landD);
+    const normalized = withDefaults(rec.data);
+    if(!optimizerHasSourceInputs(rec.data,normalized)) return;
+    const {best:b} = runOptimizer(normalized);
+    if(!b) return;
+    // Apply only the recommended changes to the stored source, never the pricing defaults.
+    const d = JSON.parse(JSON.stringify(rec.data));
+    if(!d.meta || (b.landD && !Number.isFinite(d.land?.price))) return;
     if(b.priceD){
-      if(d.meta.oppType==='development') d.development.salePrice = d.development.salePrice * (1+b.priceD);
-      else d.income.rent = d.income.rent * (1+b.priceD);
+      const development = d.meta.oppType==='development';
+      const group = development ? d.development : d.income;
+      const key = development ? 'salePrice' : 'rent';
+      if(!Number.isFinite(group?.[key])) return;
+      group[key] *= 1+b.priceD;
     }
+    d.financing.ltc = b.ltc;
+    if(b.landD) d.land.price *= 1+b.landD;
     d.meta.updatedAt = todayStr();
     d.meta.updatedBy = currentUser? currentUser.email : (d.meta.updatedBy||null);
     await persistOpportunity({ id: rec.id, data: d });
@@ -5526,6 +5606,11 @@ document.addEventListener('input', (e)=>{
   if(!t.name) return;
   if(!t.closest('#wizard-modal')) return;
   let val;
+  if(t.dataset.pct && h16EditFields.has(t.name) && !Number.isFinite(t.valueAsNumber)){
+    removeH16Value(wizard.draft, t.name);
+    updateLivePreview();
+    return;
+  }
   if(t.dataset.pct){ val = parseFloat(t.value); val = isFinite(val)? val/100 : 0; }
   else if(t.type==='number'){ val = parseFloat(t.value); if(!isFinite(val)) val=0; }
   else if(t.dataset.int){ val = parseInt(t.value,10)||0; }
@@ -5760,6 +5845,7 @@ export {
   irr,
   npvAt,
   withDefaults,
+  editableOpportunity,
   compute,
   sensitivityRows,
   returnBridgeRows,
