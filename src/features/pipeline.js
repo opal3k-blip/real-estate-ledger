@@ -181,7 +181,7 @@ export function registerPipeline(core){
     const nextAction = form.querySelector('[name="nextAction"]').value.trim();
     const nextActionDeadline = form.querySelector('[name="nextActionDeadline"]').value;
 
-    const draft = core.withDefaults(rec.data);
+    const draft = core.DEMO_MODE ? core.editableOpportunity(rec.data) : core.withDefaults(rec.data);
     const fromStage = draft.pipeline.stage || DEFAULT_STAGE;
     const by = core.currentUser ? core.currentUser.email : (core.DEMO_MODE ? 'زائر تجريبي' : 'محلي');
     const now = new Date().toISOString();
@@ -197,7 +197,8 @@ export function registerPipeline(core){
     draft.meta.updatedAt = core.todayStr();
     draft.meta.updatedBy = by;
 
-    await core.persistOpportunity({ id: oppId, data: draft });
+    const saved = await core.persistOpportunity({ id: oppId, data: draft });
+    if(core.DEMO_MODE && !saved) return true;
     await core.loadAll();
     core.render();
     return true;

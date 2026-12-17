@@ -97,7 +97,7 @@ export function registerAuditTrail(core){
     audit: { changeReason: '' },
   }));
 
-  core.registerBeforeOpportunitySave(async (oldData, newData, oppId)=>{
+  core.registerBeforeOpportunitySave(async (oldData, newData, oppId, stage)=>{
     // إصلاح P0 #3: لا نُصفِّر audit.changeReason هنا بعد الآن. سابقاً كان يُصفَّر
     // فوراً بعد قراءته لأن هذا الملف نفسه كان يكتب سجل التدقيق من العميل؛ أما
     // الآن (Firestore الحقيقي) فالكتابة الفعلية تتم من Cloud Function تقرأ
@@ -123,22 +123,22 @@ export function registerAuditTrail(core){
       const rec = { id: core.uid('AUD'), data: {
         oppId, changedBy, changedAt, reason, action:'created', changes: [],
       }};
-      await core.persistIfRecord(AUDIT_COLLECTION, rec);
+      if(stage) stage(rec); else await core.persistIfRecord(AUDIT_COLLECTION, rec);
       return;
     }
 
     let diffs;
     try{
       diffs = deepDiff(core.editableOpportunity ? core.editableOpportunity(oldData) : core.withDefaults(oldData), newData, '', []);
-    }catch(e){ console.error('audit diff error:', e); diffs = []; }
-    if(diffs.length===0) return; // لا تغييرات حقيقية — لا داعي لتسجيل شيء (مثلاً حفظ بدون أي تعديل)
+    }catch(e){ if(stage) throw e; console.error('audit diff error:', e); diffs = []; }
+    if(diffs.length===0){ if(stage) stage(null); return; }
 
     const rec = { id: core.uid('AUD'), data: {
       oppId, changedBy, changedAt, reason, action:'updated',
       changes: diffs.map(d=>({ field:d.path, label: fieldLabel(d.path), before:d.before===undefined?null:d.before, after:d.after===undefined?null:d.after })),
     }};
-    await core.persistIfRecord(AUDIT_COLLECTION, rec);
-  });
+    if(stage) stage(rec); else await core.persistIfRecord(AUDIT_COLLECTION, rec);
+  },{audit:true});
 
   // حقل "سبب التعديل" الاختياري — يظهر فقط عند تعديل فرصة موجودة (لا معنى له عند الإنشاء الأول)،
   // في آخر خطوة (المراجعة والحفظ). يُلتقَط تلقائياً عبر آلية ربط حقول المعالج العامة في core.js

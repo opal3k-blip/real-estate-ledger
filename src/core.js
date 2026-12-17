@@ -670,9 +670,26 @@ let dashFilterType = 'all';
 
 async function loadAll(){
   if(!DB){
-    const key = DEMO_MODE? 'reop_demo_fallback' : 'reop_fallback';
+    if(DEMO_MODE){
+      try{
+        await demoLock(()=>{
+          recoverDemo();
+          opportunities = demoRead(demoRows);
+          if(!opportunities.length){
+            opportunities = demoSeedOpportunities();
+            demoWrite(demoRows,opportunities);
+          }
+          STORE.oppAuditLog = demoRead(demoLog);
+          loadIfLocal();
+        });
+      }catch(e){
+        alert('تعذّر استرداد سجل التدقيق التجريبي. / Demo audit recovery failed.');
+        throw e;
+      }
+      return;
+    }
+    const key = 'reop_fallback';
     opportunities = JSON.parse(localStorageSafe(key)||'[]');
-    if(DEMO_MODE && opportunities.length===0){ opportunities = demoSeedOpportunities(); saveLocalFallback(); }
     loadIfLocal();
     return;
   }
@@ -724,13 +741,118 @@ function demoSeedOpportunities(){
    الفورية معاً) قبل الكتابة الفعلية، بالنسخة القديمة المخزَّنة فعلياً (أو null لفرصة جديدة)
    والنسخة الجديدة المطلوب حفظها. fn(oldData, newData, id) — يمكن أن تكون async. */
 const _beforeOpportunitySaveHooks = [];
-function registerBeforeOpportunitySave(fn){ _beforeOpportunitySaveHooks.push(fn); }
-async function runBeforeOpportunitySaveHooks(oldData, newData, id){
-  for(const fn of _beforeOpportunitySaveHooks){
+function registerBeforeOpportunitySave(fn,{audit=false}={}){
+  _beforeOpportunitySaveHooks.push({fn,audit});
+}
+async function runBeforeOpportunitySaveHooks(oldData, newData, id, stage){
+  // In Demo, compute the audit only after all draft transformations.
+  const hooks = stage ? [..._beforeOpportunitySaveHooks].sort((a,b)=>Number(a.audit)-Number(b.audit)) : _beforeOpportunitySaveHooks;
+  for(const {fn} of hooks){
+    if(stage){ await fn(oldData,newData,id,stage); continue; }
     try{ await fn(oldData, newData, id); }catch(e){ console.error('before-save hook error:', e); }
   }
 }
+// Demo only. Serialize cooperating tabs, including recovery on reload.
+const demoPending = 'reop_demo_pending_audit_v1';
+const demoRows = 'reop_demo_fallback';
+const demoLog = 'reop_demo_oppAuditLog';
+function demoLock(fn){
+  if(!globalThis.navigator?.locks?.request) throw Error('Web Locks unavailable');
+  return navigator.locks.request(demoPending, async()=>{
+    // Chrome can grant a lock before another renderer sees the last localStorage
+    // mutation. Compare against a cross-renderer checkpoint before reading.
+    const db = await new Promise((resolve,reject)=>{
+      const req = indexedDB.open('reop_demo_audit_sync_v1',1);
+      req.onupgradeneeded = ()=>req.result.createObjectStore('sync');
+      req.onsuccess = ()=>resolve(req.result);
+      req.onerror = ()=>reject(req.error);
+    });
+    try{
+      const checkpoint = value=>new Promise((resolve,reject)=>{
+        const tx = db.transaction('sync',value?'readwrite':'readonly');
+        const store = tx.objectStore('sync');
+        const req = value ? store.put(value,'latest') : store.get('latest');
+        tx.oncomplete = ()=>resolve(req.result);
+        tx.onabort = ()=>reject(tx.error);
+      });
+      const expected = await checkpoint();
+      const key = 'reop_demo_sync';
+      if(expected){
+        for(let i=0;!expected.includes(localStorage.getItem(key));i++){
+          if(i===50) throw Error('Demo storage not synchronized');
+          await new Promise(resolve=>setTimeout(resolve,20));
+        }
+      }
+      // A crash between stores must leave a readable checkpoint on either side.
+      const stamp = crypto.randomUUID();
+      await checkpoint([localStorage.getItem(key),stamp]);
+      try{
+        return await fn();
+      }finally{
+        localStorage.setItem(key,stamp);
+        if(localStorage.getItem(key)!==stamp) throw Error('Checkpoint write failed');
+        await checkpoint([stamp]);
+      }
+    }finally{ db.close(); }
+  });
+}
+function demoRead(key){
+  const rows = JSON.parse(localStorage.getItem(key) ?? '[]');
+  if(!Array.isArray(rows)) throw Error('Invalid demo storage');
+  return rows;
+}
+function demoWrite(key,value){
+  const raw = JSON.stringify(value);
+  localStorage.setItem(key,raw);
+  if(localStorage.getItem(key)!==raw) throw Error('Demo write not confirmed');
+}
+function recoverDemo(){
+  const raw = localStorage.getItem(demoPending);
+  if(raw===null) return;
+  const {before,after,event} = JSON.parse(raw);
+  if(!after?.id || !after.data || !event?.id || event.data?.oppId!==after.id)
+    throw Error('Invalid pending audit');
+  const found = demoRead(demoRows).find(r=>r.id===after.id) ?? null;
+  if(JSON.stringify(found)===JSON.stringify(after)){
+    const log = demoRead(demoLog);
+    const prior = log.find(r=>r.id===event.id);
+    if(prior && JSON.stringify(prior)!==JSON.stringify(event)) throw Error('Audit collision');
+    if(!prior) demoWrite(demoLog,[...log,event]);
+  }else if(JSON.stringify(found)!==JSON.stringify(before)){
+    throw Error('Conflicting pending opportunity');
+  }
+  localStorage.removeItem(demoPending);
+  if(localStorage.getItem(demoPending)!==null) throw Error('Pending cleanup failed');
+}
+async function persistDemo(rec){
+  try{
+    return await demoLock(async()=>{
+      recoverDemo();
+      const rows = demoRead(demoRows);
+      const i = rows.findIndex(r=>r.id===rec.id);
+      const before = rows[i] ?? null;
+      let event;
+      await runBeforeOpportunitySaveHooks(before && structuredClone(before.data),rec.data,rec.id,
+        entry=>{ event = entry && {...entry,id:'AUD-'+crypto.randomUUID()}; });
+      if(event===undefined) throw Error('Demo audit hook missing');
+      if(event) demoWrite(demoPending,{before,after:rec,event});
+      if(i<0) rows.push(rec); else rows[i]=rec;
+      demoWrite(demoRows,rows);
+      recoverDemo();
+      opportunities = rows;
+      STORE.oppAuditLog = demoRead(demoLog);
+      return true;
+    });
+  }catch(e){
+    console.error('Demo save incomplete',e);
+    alert('تعذّر تأكيد الحفظ والتدقيق. أعد فتح النسخة التجريبية بعد استعادة التخزين قبل تكرار العملية. / Demo save unconfirmed. Restore storage and reload before retrying.');
+    return false;
+  }
+}
+
+
 async function persistOpportunity(rec){
+  if(DEMO_MODE && !DB) return persistDemo(rec);
   {
     const oldRec = opportunities.find(o=>o.id===rec.id);
     const oldData = oldRec ? JSON.parse(JSON.stringify(oldRec.data)) : null;
@@ -760,6 +882,15 @@ async function persistOpportunity(rec){
   }
 }
 async function deleteOpportunity(id){
+  if(DEMO_MODE && !DB){
+    return demoLock(()=>{
+      recoverDemo();
+      const rows = demoRead(demoRows).filter(o=>o.id!==id);
+      demoWrite(demoRows,rows);
+      opportunities = rows;
+      STORE.oppAuditLog = demoRead(demoLog);
+    });
+  }
   if(DB){
     try{ await DB.collection('opportunities').doc(id).delete(); }
     catch(e){
@@ -852,11 +983,12 @@ let ifConfirmDelete = null; // { kind, id }
 function ifLocalKey(coll){ return (DEMO_MODE?'reop_demo_':'reop_')+coll; }
 function loadIfLocal(){
   IF_COLLECTIONS.forEach(c=>{
+    if(DEMO_MODE && c==='oppAuditLog') return;
     try{ STORE[c] = JSON.parse(localStorageSafe(ifLocalKey(c))||'[]'); }catch(e){ STORE[c]=[]; }
   });
   if(DEMO_MODE && STORE.investors.length===0 && STORE.funds.length===0){
     demoSeedIfData();
-    IF_COLLECTIONS.forEach(c=>saveIfLocal(c));
+    IF_COLLECTIONS.forEach(c=>{ if(c!=='oppAuditLog') saveIfLocal(c); });
   }
 }
 function saveIfLocal(coll){ try{ localStorage.setItem(ifLocalKey(coll), JSON.stringify(STORE[coll])); }catch(e){} }
@@ -4192,7 +4324,7 @@ document.addEventListener('click', async (e)=>{
     if(b.landD) d.land.price *= 1+b.landD;
     d.meta.updatedAt = todayStr();
     d.meta.updatedBy = currentUser? currentUser.email : (d.meta.updatedBy||null);
-    await persistOpportunity({ id: rec.id, data: d });
+    if(!await persistOpportunity({ id: rec.id, data: d })) return;
     await loadAll();
     render();
     return;
@@ -4217,7 +4349,7 @@ document.addEventListener('click', async (e)=>{
     d.meta.updatedAt = now;
     d.meta.updatedBy = currentUser? currentUser.email : (d.meta.updatedBy||null);
     const id = wizard.editId || uid('OPP');
-    await persistOpportunity({ id, data: d });
+    if(!await persistOpportunity({ id, data: d })) return;
     await loadAll();
     wizard = null;
     openDetailId = id;
