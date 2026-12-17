@@ -119,7 +119,7 @@ export function registerDueDiligence(core){
     const rec = core.opportunities.find(o=>o.id===oppId);
     if(!rec || !core.canEditOpp(rec)) return true;
 
-    const draft = core.withDefaults(rec.data);
+    const draft = core.DEMO_MODE ? core.editableOpportunity(rec.data) : core.withDefaults(rec.data);
     const items = draft.dd.items || (draft.dd.items = defaultItemsDict());
     document.querySelectorAll('tr[data-dd-item]').forEach(row=>{
       const key = row.dataset.ddItem;
@@ -136,7 +136,8 @@ export function registerDueDiligence(core){
     draft.meta.updatedAt = core.todayStr();
     draft.meta.updatedBy = core.currentUser ? core.currentUser.email : (draft.meta.updatedBy||null);
 
-    await core.persistOpportunity({ id: oppId, data: draft });
+    const saved = await core.persistOpportunity({ id: oppId, data: draft });
+    if(core.DEMO_MODE && !saved) return true;
     core.clearUnsavedEdits();
     await core.loadAll();
     core.render();

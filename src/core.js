@@ -670,9 +670,26 @@ let dashFilterType = 'all';
 
 async function loadAll(){
   if(!DB){
-    const key = DEMO_MODE? 'reop_demo_fallback' : 'reop_fallback';
+    if(DEMO_MODE){
+      try{
+        await demoLock(()=>{
+          recoverDemo();
+          opportunities = demoRead(demoRows);
+          if(!opportunities.length){
+            opportunities = demoSeedOpportunities();
+            demoWrite(demoRows,opportunities);
+          }
+          STORE.oppAuditLog = demoRead(demoLog);
+          loadIfLocal();
+        });
+      }catch(e){
+        alert('تعذّر استرداد سجل التدقيق التجريبي. / Demo audit recovery failed.');
+        throw e;
+      }
+      return;
+    }
+    const key = 'reop_fallback';
     opportunities = JSON.parse(localStorageSafe(key)||'[]');
-    if(DEMO_MODE && opportunities.length===0){ opportunities = demoSeedOpportunities(); saveLocalFallback(); }
     loadIfLocal();
     return;
   }
@@ -724,13 +741,118 @@ function demoSeedOpportunities(){
    الفورية معاً) قبل الكتابة الفعلية، بالنسخة القديمة المخزَّنة فعلياً (أو null لفرصة جديدة)
    والنسخة الجديدة المطلوب حفظها. fn(oldData, newData, id) — يمكن أن تكون async. */
 const _beforeOpportunitySaveHooks = [];
-function registerBeforeOpportunitySave(fn){ _beforeOpportunitySaveHooks.push(fn); }
-async function runBeforeOpportunitySaveHooks(oldData, newData, id){
-  for(const fn of _beforeOpportunitySaveHooks){
+function registerBeforeOpportunitySave(fn,{audit=false}={}){
+  _beforeOpportunitySaveHooks.push({fn,audit});
+}
+async function runBeforeOpportunitySaveHooks(oldData, newData, id, stage){
+  // In Demo, compute the audit only after all draft transformations.
+  const hooks = stage ? [..._beforeOpportunitySaveHooks].sort((a,b)=>Number(a.audit)-Number(b.audit)) : _beforeOpportunitySaveHooks;
+  for(const {fn} of hooks){
+    if(stage){ await fn(oldData,newData,id,stage); continue; }
     try{ await fn(oldData, newData, id); }catch(e){ console.error('before-save hook error:', e); }
   }
 }
+// Demo only. Serialize cooperating tabs, including recovery on reload.
+const demoPending = 'reop_demo_pending_audit_v1';
+const demoRows = 'reop_demo_fallback';
+const demoLog = 'reop_demo_oppAuditLog';
+function demoLock(fn){
+  if(!globalThis.navigator?.locks?.request) throw Error('Web Locks unavailable');
+  return navigator.locks.request(demoPending, async()=>{
+    // Chrome can grant a lock before another renderer sees the last localStorage
+    // mutation. Compare against a cross-renderer checkpoint before reading.
+    const db = await new Promise((resolve,reject)=>{
+      const req = indexedDB.open('reop_demo_audit_sync_v1',1);
+      req.onupgradeneeded = ()=>req.result.createObjectStore('sync');
+      req.onsuccess = ()=>resolve(req.result);
+      req.onerror = ()=>reject(req.error);
+    });
+    try{
+      const checkpoint = value=>new Promise((resolve,reject)=>{
+        const tx = db.transaction('sync',value?'readwrite':'readonly');
+        const store = tx.objectStore('sync');
+        const req = value ? store.put(value,'latest') : store.get('latest');
+        tx.oncomplete = ()=>resolve(req.result);
+        tx.onabort = ()=>reject(tx.error);
+      });
+      const expected = await checkpoint();
+      const key = 'reop_demo_sync';
+      if(expected){
+        for(let i=0;!expected.includes(localStorage.getItem(key));i++){
+          if(i===50) throw Error('Demo storage not synchronized');
+          await new Promise(resolve=>setTimeout(resolve,20));
+        }
+      }
+      // A crash between stores must leave a readable checkpoint on either side.
+      const stamp = crypto.randomUUID();
+      await checkpoint([localStorage.getItem(key),stamp]);
+      try{
+        return await fn();
+      }finally{
+        localStorage.setItem(key,stamp);
+        if(localStorage.getItem(key)!==stamp) throw Error('Checkpoint write failed');
+        await checkpoint([stamp]);
+      }
+    }finally{ db.close(); }
+  });
+}
+function demoRead(key){
+  const rows = JSON.parse(localStorage.getItem(key) ?? '[]');
+  if(!Array.isArray(rows)) throw Error('Invalid demo storage');
+  return rows;
+}
+function demoWrite(key,value){
+  const raw = JSON.stringify(value);
+  localStorage.setItem(key,raw);
+  if(localStorage.getItem(key)!==raw) throw Error('Demo write not confirmed');
+}
+function recoverDemo(){
+  const raw = localStorage.getItem(demoPending);
+  if(raw===null) return;
+  const {before,after,event} = JSON.parse(raw);
+  if(!after?.id || !after.data || !event?.id || event.data?.oppId!==after.id)
+    throw Error('Invalid pending audit');
+  const found = demoRead(demoRows).find(r=>r.id===after.id) ?? null;
+  if(JSON.stringify(found)===JSON.stringify(after)){
+    const log = demoRead(demoLog);
+    const prior = log.find(r=>r.id===event.id);
+    if(prior && JSON.stringify(prior)!==JSON.stringify(event)) throw Error('Audit collision');
+    if(!prior) demoWrite(demoLog,[...log,event]);
+  }else if(JSON.stringify(found)!==JSON.stringify(before)){
+    throw Error('Conflicting pending opportunity');
+  }
+  localStorage.removeItem(demoPending);
+  if(localStorage.getItem(demoPending)!==null) throw Error('Pending cleanup failed');
+}
+async function persistDemo(rec){
+  try{
+    return await demoLock(async()=>{
+      recoverDemo();
+      const rows = demoRead(demoRows);
+      const i = rows.findIndex(r=>r.id===rec.id);
+      const before = rows[i] ?? null;
+      let event;
+      await runBeforeOpportunitySaveHooks(before && structuredClone(before.data),rec.data,rec.id,
+        entry=>{ event = entry && {...entry,id:'AUD-'+crypto.randomUUID()}; });
+      if(event===undefined) throw Error('Demo audit hook missing');
+      if(event) demoWrite(demoPending,{before,after:rec,event});
+      if(i<0) rows.push(rec); else rows[i]=rec;
+      demoWrite(demoRows,rows);
+      recoverDemo();
+      opportunities = rows;
+      STORE.oppAuditLog = demoRead(demoLog);
+      return true;
+    });
+  }catch(e){
+    console.error('Demo save incomplete',e);
+    alert('تعذّر تأكيد الحفظ والتدقيق. أعد فتح النسخة التجريبية بعد استعادة التخزين قبل تكرار العملية. / Demo save unconfirmed. Restore storage and reload before retrying.');
+    return false;
+  }
+}
+
+
 async function persistOpportunity(rec){
+  if(DEMO_MODE && !DB) return persistDemo(rec);
   {
     const oldRec = opportunities.find(o=>o.id===rec.id);
     const oldData = oldRec ? JSON.parse(JSON.stringify(oldRec.data)) : null;
@@ -760,6 +882,15 @@ async function persistOpportunity(rec){
   }
 }
 async function deleteOpportunity(id){
+  if(DEMO_MODE && !DB){
+    return demoLock(()=>{
+      recoverDemo();
+      const rows = demoRead(demoRows).filter(o=>o.id!==id);
+      demoWrite(demoRows,rows);
+      opportunities = rows;
+      STORE.oppAuditLog = demoRead(demoLog);
+    });
+  }
   if(DB){
     try{ await DB.collection('opportunities').doc(id).delete(); }
     catch(e){
@@ -852,11 +983,12 @@ let ifConfirmDelete = null; // { kind, id }
 function ifLocalKey(coll){ return (DEMO_MODE?'reop_demo_':'reop_')+coll; }
 function loadIfLocal(){
   IF_COLLECTIONS.forEach(c=>{
+    if(DEMO_MODE && c==='oppAuditLog') return;
     try{ STORE[c] = JSON.parse(localStorageSafe(ifLocalKey(c))||'[]'); }catch(e){ STORE[c]=[]; }
   });
   if(DEMO_MODE && STORE.investors.length===0 && STORE.funds.length===0){
     demoSeedIfData();
-    IF_COLLECTIONS.forEach(c=>saveIfLocal(c));
+    IF_COLLECTIONS.forEach(c=>{ if(c!=='oppAuditLog') saveIfLocal(c); });
   }
 }
 function saveIfLocal(coll){ try{ localStorage.setItem(ifLocalKey(coll), JSON.stringify(STORE[coll])); }catch(e){} }
@@ -1481,7 +1613,7 @@ const F = {
   },
   pct(path,label,labelEn,val,opts={}){
     return `<div class="field ${opts.span2?'span2':''} ${opts.required?'is-required':''}"><label><span>${T(label,labelEn||label)}${reqStar(opts)}</span>${LANG==='ar'&&labelEn?`<span class="en">${labelEn}</span>`:''}</label>
-      <div class="suffix-wrap"><input type="number" data-pct="1" name="${path}" value="${(val*100).toFixed(opts.dec==null?2:opts.dec)}" step="${opts.step||'0.1'}">
+      <div class="suffix-wrap"><input type="number" data-pct="1" name="${path}" value="${h16EditFields.has(path) && !Number.isFinite(val) ? '' : (val*100).toFixed(opts.dec==null?2:opts.dec)}" step="${opts.step||'0.1'}">
         <span class="suffix">%</span></div>
       ${opts.hint?'<div class="hint">'+opts.hint+'</div>':''}</div>`;
   },
@@ -1911,6 +2043,7 @@ function renderStepFieldsCore(idx, d){
         ${F.pct('exitCosts.broker','عمولة السمسرة','Broker commission', d.exitCosts.broker, {required:true, dec:2})}
         ${F.pct('exitCosts.legal','رسوم قانونية وتصرف','Legal / disposal', d.exitCosts.legal, {required:true, dec:2})}
         ${F.pct('exitCosts.rett','ضريبة التصرف العقاري (RETT)','RETT', d.exitCosts.rett, {dec:2})}
+        ${F.pct('exitCosts.exitFee','رسوم خروج إضافية','Additional exit fee', d.exitCosts.exitFee, {dec:2})}
       </div>`;
     case 9: return `
       <div class="grid3">
@@ -2904,6 +3037,7 @@ ${T('بدلاً من بيع الأصل في نهاية المدة، يقوم ا�
             ${valueEnhancerIdeas(d).map(idea=>`<li style="font-size:12.5px; line-height:1.6; color:var(--ink-soft);">${esc(idea)}</li>`).join('')}
           </ul>
           ${(()=>{ const opt = runOptimizer(d); if(!opt.best) return `<p class="note">${T('لم يُعثر على تركيبة أفضل من الوضع الحالي ضمن','No combination better than the current position was found within')} ${opt.triedCount} ${T('محاولة مع الحفاظ على DSCR ≥ الحد الأدنى.','attempts while keeping DSCR ≥ the minimum.')}</p>`;
+            const hasInputs = optimizerHasSourceInputs(rec.data, d);
             const b = opt.best, upliftPts = ((b.irr-opt.base.equityIRR)*100).toFixed(1);
             return `
             <div class="kv" style="background:var(--accent-soft); border-radius:10px; padding:12px 14px;">
@@ -2916,7 +3050,8 @@ ${T('بدلاً من بيع الأصل في نهاية المدة، يقوم ا�
               <div class="k">${T('MOIC الناتج','Resulting MOIC')}</div><div class="v">${b.moic.toFixed(2)}×</div>
               <div class="k">${T('DSCR الناتج','Resulting DSCR')}</div><div class="v">${b.dscr!=null?b.dscr.toFixed(2)+'×':'—'}</div>
             </div>
-            ${canEditOpp(rec)? `<button type="button" class="btn btn-sm btn-primary" data-action="apply-optimizer" data-id="${rec.id}" style="margin-top:10px;">✅ ${T('تطبيق هذه التركيبة على الفرصة الآن','Apply this combination to the opportunity now')}</button>
+            ${canEditOpp(rec) && !hasInputs ? '<p data-source-missing>'+T('أكمل القيم الناقصة قبل تطبيق التوصية','Complete missing values before applying')+'</p>' : ''}
+            ${canEditOpp(rec) && hasInputs? `<button type="button" class="btn btn-sm btn-primary" data-action="apply-optimizer" data-id="${rec.id}" style="margin-top:10px;">✅ ${T('تطبيق هذه التركيبة على الفرصة الآن','Apply this combination to the opportunity now')}</button>
             <p class="note" style="margin-top:6px; font-size:11px;">${T('يعدّل نسبة التمويل وسعر الأرض/الإيجار أو سعر البيع في بيانات الفرصة مباشرة ويعيد حساب كل المؤشرات — راجع القيم الجديدة بعد التطبيق، ويمكن التراجع بتعديلها يدوياً من زر "تعديل".','Updates the financing ratio and land price/rent or sale price directly in the opportunity data and recalculates every metric — review the new values after applying; you can revert by editing them manually via the "Edit" button.')}</p>` : ''}
             <p class="note" style="margin-top:10px; font-size:11.5px;">${T('بحث آلي بسيط على روافع مالية/تسعيرية فقط (نسبة التمويل، سعر الأرض، الإيجار أو سعر البيع) ضمن قيد DSCR — ليس توصية تفاوضية نهائية، ويتطلب تأكيد إمكانية تطبيقه فعلياً في السوق مع الطرف الآخر.','A simple automated search over financial/pricing levers only (financing ratio, land price, rent or sale price) subject to the DSCR constraint — not a final negotiating recommendation, and requires confirming it is actually achievable in the market with the counterparty.')}</p>`; })()}
         </div>
@@ -2960,6 +3095,77 @@ ${T('بدلاً من بيع الأصل في نهاية المدة، يقوم ا�
    ========================================================================= */
 /* Phase 3A-2b — which wizard step edits a given field path (null if none). Pure lookup over the
    real step renderers, so it can never drift from the form. exitCosts.* resolves to its first field. */
+function optimizerHasSourceInputs(source, normalized){
+  // A blank/null rate can become an implicit zero in financial arithmetic.
+  // Check the stored numbers themselves; explicit zero remains eligible.
+  for(const key of ['saibor','margin','ltc']){
+    if(!Number.isFinite(source?.financing?.[key])) return false;
+  }
+  // The two-tranche calculation substitutes rates for null inputs.
+  // Do not treat those substitutes as a user-sourced proposal.
+  if(normalized.financing?.structure==='senior_mezz' &&
+     (!Number.isFinite(source?.financing?.seniorPct) ||
+      !Number.isFinite(source?.financing?.mezzMarginAdj))) return false;
+  // A closing refinance must not save missing terms as numeric defaults.
+  // Require source numbers only; leave pricing and zero semantics unchanged.
+  const closingRefi = (normalized.meta?.oppType==='income' &&
+      normalized.income?.holdStrategy==='refinance_close') ||
+    (normalized.meta?.oppType==='development' &&
+      normalized.strategy?.exitStrategy===DEV_REFI_STRATEGY_KEY);
+  if(closingRefi && (!Number.isFinite(source?.income?.refinance?.refiLtv) ||
+      !Number.isFinite(source?.income?.refinance?.refiCostPct))) return false;
+  // A perpetual hold proposal saves all four terms, even if the current
+  // interval disables refinancing. Never create them from missing inputs.
+  if(normalized.meta?.oppType==='income' && normalized.income?.holdStrategy==='perpetual_hold'){
+    for(const key of ['intervalYears','analysisHorizon','refiLtv','refiCostPct']){
+      if(!Number.isFinite(source?.income?.refinance?.[key])) return false;
+    }
+  }
+  // Never persist an inferred income mix or silent cost defaults.
+  // Sale inputs matter here only when rental and sale are combined.
+  if(normalized.meta?.oppType==='income'){
+    if(typeof source?.income?.mixedUse!=='boolean' ||
+       !Number.isFinite(source.income.opex) ||
+       !Number.isFinite(source.development?.contingency) ||
+       !Number.isFinite(source.development?.efficiency)) return false;
+    if(source.income.mixedUse && (!Number.isFinite(source.strategy?.salePct) ||
+       !Number.isFinite(source.development?.salePrice))) return false;
+  }
+  // An absent exit rate may be filled in on save, while null can
+  // silently price as zero. Only confirm costs sourced as numbers.
+  for(const key of ['broker','legal','rett','exitFee']){
+    if(!Number.isFinite(source?.exitCosts?.[key])) return false;
+  }
+  if(!Number.isFinite(source?.fees?.disposition)) return false;
+  for(const group of ['financing','criteria','fees']){
+    for(const [key,value] of Object.entries(normalized[group] || {})){
+      if(typeof value==='number' && !Object.prototype.hasOwnProperty.call(source?.[group] || {},key)) return false;
+    }
+  }
+  return true;
+}
+// H16: display defaults must not create evidence of user input on an existing record.
+const h16EditFields = new Set([
+  'income.refinance.refiLtv', 'income.refinance.refiCostPct',
+  'exitCosts.broker', 'exitCosts.legal', 'exitCosts.rett', 'exitCosts.exitFee', 'fees.disposition',
+]);
+function removeH16Value(data, path){
+  const keys = path.split('.');
+  const key = keys.pop();
+  const parent = keys.reduce((obj, k)=>obj?.[k], data);
+  if(parent && typeof parent==='object') delete parent[key];
+}
+function editableOpportunity(data){
+  const draft = withDefaults(data);
+  for(const path of h16EditFields){
+    const keys = path.split('.');
+    const key = keys.pop();
+    const source = keys.reduce((obj, k)=>obj?.[k], data);
+    if(!Object.prototype.hasOwnProperty.call(source ?? {}, key)) removeH16Value(draft, path);
+  }
+  return draft;
+}
+
 function wizardStepForPath(path, d){
   const p = path==='exitCosts.*' ? 'exitCosts.rett' : path;
   for(let i=0;i<STEPS.length;i++){
@@ -4080,13 +4286,13 @@ document.addEventListener('click', async (e)=>{
   if(action==='open-wizard'){ wizard = { step:0, draft: blankOpportunity(), editId:null }; render(); return; }
   if(action==='edit-opp'){
     const rec = opportunities.find(o=>o.id===el.dataset.id);
-    if(rec && canEditOpp(rec)){ wizard = { step:0, draft: withDefaults(rec.data), editId: rec.id }; openDetailId=null; render(); }
+    if(rec && canEditOpp(rec)){ wizard = { step:0, draft: editableOpportunity(rec.data), editId: rec.id }; openDetailId=null; render(); }
     return;
   }
   if(action==='fix-field'){
     const rec = opportunities.find(o=>o.id===el.dataset.id);
     if(!rec || !canEditOpp(rec)) return;
-    const dd = withDefaults(rec.data);
+    const dd = editableOpportunity(rec.data);
     const hit = wizardStepForPath(el.dataset.path, dd);
     if(!hit) return;
     wizard = { step:hit.step, draft: dd, editId: rec.id }; openDetailId=null; render();
@@ -4100,19 +4306,25 @@ document.addEventListener('click', async (e)=>{
     // تطبيق فوري بضغطة واحدة لأفضل تركيبة وجدتها التوصيات الاستثمارية — بدون المرور بالمعالج كامل.
     const rec = opportunities.find(o=>o.id===el.dataset.id);
     if(!rec || !canEditOpp(rec)) return;
-    const d = withDefaults(rec.data);
-    const opt = runOptimizer(d);
-    if(!opt.best) return;
-    const b = opt.best;
-    d.financing.ltc = b.ltc;
-    if(b.landD) d.land.price = d.land.price * (1+b.landD);
+    const normalized = withDefaults(rec.data);
+    if(!optimizerHasSourceInputs(rec.data,normalized)) return;
+    const {best:b} = runOptimizer(normalized);
+    if(!b) return;
+    // Apply only the recommended changes to the stored source, never the pricing defaults.
+    const d = JSON.parse(JSON.stringify(rec.data));
+    if(!d.meta || (b.landD && !Number.isFinite(d.land?.price))) return;
     if(b.priceD){
-      if(d.meta.oppType==='development') d.development.salePrice = d.development.salePrice * (1+b.priceD);
-      else d.income.rent = d.income.rent * (1+b.priceD);
+      const development = d.meta.oppType==='development';
+      const group = development ? d.development : d.income;
+      const key = development ? 'salePrice' : 'rent';
+      if(!Number.isFinite(group?.[key])) return;
+      group[key] *= 1+b.priceD;
     }
+    d.financing.ltc = b.ltc;
+    if(b.landD) d.land.price *= 1+b.landD;
     d.meta.updatedAt = todayStr();
     d.meta.updatedBy = currentUser? currentUser.email : (d.meta.updatedBy||null);
-    await persistOpportunity({ id: rec.id, data: d });
+    if(!await persistOpportunity({ id: rec.id, data: d })) return;
     await loadAll();
     render();
     return;
@@ -4137,7 +4349,7 @@ document.addEventListener('click', async (e)=>{
     d.meta.updatedAt = now;
     d.meta.updatedBy = currentUser? currentUser.email : (d.meta.updatedBy||null);
     const id = wizard.editId || uid('OPP');
-    await persistOpportunity({ id, data: d });
+    if(!await persistOpportunity({ id, data: d })) return;
     await loadAll();
     wizard = null;
     openDetailId = id;
@@ -5526,6 +5738,11 @@ document.addEventListener('input', (e)=>{
   if(!t.name) return;
   if(!t.closest('#wizard-modal')) return;
   let val;
+  if(t.dataset.pct && h16EditFields.has(t.name) && !Number.isFinite(t.valueAsNumber)){
+    removeH16Value(wizard.draft, t.name);
+    updateLivePreview();
+    return;
+  }
   if(t.dataset.pct){ val = parseFloat(t.value); val = isFinite(val)? val/100 : 0; }
   else if(t.type==='number'){ val = parseFloat(t.value); if(!isFinite(val)) val=0; }
   else if(t.dataset.int){ val = parseInt(t.value,10)||0; }
@@ -5760,6 +5977,7 @@ export {
   irr,
   npvAt,
   withDefaults,
+  editableOpportunity,
   compute,
   sensitivityRows,
   returnBridgeRows,
